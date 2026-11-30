@@ -1,0 +1,50 @@
+name: Tests
+
+# Runs Mogar's unit tests on GitHub's machines whenever code is pushed to main
+# or a pull request is opened.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The real google-services.json is private and not in the repo. The build only needs
+      # a file of the right shape, and the unit tests never talk to Firebase, so a made-up
+      # one is enough here.
+      - name: Write a stand-in google-services.json
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "ci-stand-in",
+              "storage_bucket": "ci-stand-in.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": { "package_name": "io.github.menadion.magus" }
+                },
+                "api_key": [{ "current_key": "ci-stand-in-key" }]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - run: chmod +x gradlew
+
+      - run: ./gradlew testDebugUnitTest
