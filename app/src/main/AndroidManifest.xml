@@ -53,6 +53,14 @@
             </intent-filter>
         </activity>
 
+        <!-- What a sharing reminder's tap opens: shows nothing, acts in place or hands on to MainActivity -->
+        <activity
+            android:name=".ReminderTapActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".ShareService"
             android:exported="false"

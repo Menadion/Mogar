@@ -1,5 +1,6 @@
 package io.github.menadion.magus
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
@@ -208,6 +211,30 @@ object SharingReminders {
         if (due == null) alarms.cancel(pending) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due.atMs, pending)
     }
 
+    // His tap on a reminder, carried out with no screen (M, 2026-11-30). True when it was handled
+    // here, false when Mogar has to open for it. Turning on needs a screen unless every step the
+    // pill would take is already done: the phone can report a position (otherwise Google's "Turn
+    // on device location" box has to be shown), "Allow all the time" is granted and the Keep
+    // running intro has been seen (the two other things the pill's steps would ask). The
+    // location service may start from a notification tap, which Android treats as him acting on
+    // Mogar; the same start from a plain background call is refused.
+    fun tapInPlace(context: Context, action: ReminderAction): Boolean {
+        if (Family.savedCode(context) == null) return true // nothing to act on, as ReminderTap.take
+        if (action != ReminderAction.ON) return false
+        if (Family.isSharing(context)) return true // flipped by hand since the reminder was posted
+        val ready = PhoneLocation.canReport(context) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED &&
+            KeepRunning.introShown(context)
+        if (!ready) return false
+        Family.setSharing(context, true)
+        if (!ShareService.start(context)) {
+            Family.setSharing(context, false)
+            return false
+        }
+        return true
+    }
+
     // A question, never an action: only his tap changes sharing. Skipped when sharing is already
     // in the state the rule asks for (M's pick), and a newer instruction cancels the other action's
     // notification still sitting in the tray, so "turn on" and "turn off" never wait side by side.
@@ -225,8 +252,8 @@ object SharingReminders {
             NotificationChannel(CHANNEL_ID, context.getString(R.string.channel_sharing_reminders), NotificationManager.IMPORTANCE_DEFAULT),
         )
         val time = android.text.format.DateFormat.getTimeFormat(context).format(Date(atMs))
-        val intent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val intent = Intent(context, ReminderTapActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(EXTRA_ACTION, if (on) "on" else "off")
         manager.notify(
             mine,
