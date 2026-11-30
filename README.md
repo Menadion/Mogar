@@ -6,6 +6,14 @@ Everyone installs it from a file, joins a family with a six-letter code, and see
 as a dot on the map, with a name, when they were last seen, and their battery. It is built for
 parents who are not phone people: one map, one switch, nothing to learn.
 
+<p align="center">
+  <img src="docs/screenshots/map.webp" width="230" alt="The family map: three people as dots, with a Family strip along the bottom">
+  <img src="docs/screenshots/person-card.webp" width="230" alt="One person's card: sharing, last seen, battery, and Call and Text buttons">
+  <img src="docs/screenshots/keep-running.webp" width="230" alt="The Keep Mogar running screen, two settings to do once">
+</p>
+
+The family in these pictures is made up.
+
 ## What it does
 
 - **One family, one code.** Someone starts a family and gets a code. Everyone else types the
@@ -51,7 +59,12 @@ You need Android Studio and a Firebase project of your own.
 The map tiles come from [OpenFreeMap](https://openfreemap.org), drawn with
 [MapLibre](https://maplibre.org), on [OpenStreetMap](https://www.openstreetmap.org/copyright)
 data. The font is [Figtree](https://github.com/erikdkennedy/figtree), bundled under the
-SIL Open Font License.
+SIL Open Font License (`licenses/figtree-OFL.txt`).
+
+## License
+
+Mogar's own code is under the [MIT License](LICENSE). The font and the map data keep their
+own licenses, named above.
 
 ## Status
 
