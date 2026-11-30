@@ -1,10 +1,25 @@
-# Mogar
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/mogar-dark.webp">
+    <img src="docs/logo/mogar-light.webp" width="320" alt="Mogar">
+  </picture>
+</h1>
+
+<p align="center">A small Android app that shows a family on one map.</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="SETUP.md">Setup</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="https://github.com/Menadion/Mogar/releases/latest">Download</a>
+</p>
 
 <p align="center">
   <a href="https://github.com/Menadion/Mogar/actions/workflows/tests.yml"><img src="https://github.com/Menadion/Mogar/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/Menadion/Mogar/releases/latest"><img src="https://img.shields.io/github/v/release/Menadion/Mogar" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Menadion/Mogar" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Android-8%2B-3ddc84" alt="Android 8 and up">
 </p>
-
-A small Android app that shows a family on one map.
 
 Everyone installs it from a file, joins a family with a six-letter code, and sees each other
 as a dot on the map, with a name, when they were last seen, and their battery. It is built for
@@ -26,7 +41,7 @@ app, and allow the install. Start a family or type a code someone gave you. The 
 uses my Firebase project, see [Privacy](#privacy).
 
 **Run your own.** Make a Firebase project, put its `google-services.json` in `app/`, then
-`./gradlew assembleDebug`. The full steps are under [Building it yourself](#building-it-yourself).
+`./gradlew assembleDebug`. The full steps are in [SETUP.md](SETUP.md).
 
 ## What it does
 
@@ -68,28 +83,19 @@ family and settings.
 
 ## Building it yourself
 
-You need Android Studio and a Firebase project of your own.
-
-1. In Firebase, add an Android app with the package name `io.github.menadion.magus`, enable
-   anonymous sign-in and Firestore, and paste `firestore.rules` into the Firestore rules.
-2. Put the project's `google-services.json` in `app/`.
-3. For a release build, make a signing key and point `keystore.properties` at it
-   (see `app/build.gradle.kts` for the four fields). Debug builds need no key.
-4. Build:
-
-   ```
-   ./gradlew assembleRelease
-   ```
-
-The map tiles come from [OpenFreeMap](https://openfreemap.org), drawn with
-[MapLibre](https://maplibre.org), on [OpenStreetMap](https://www.openstreetmap.org/copyright)
-data. The font is [Figtree](https://github.com/erikdkennedy/figtree), bundled under the
-SIL Open Font License (`licenses/figtree-OFL.txt`).
+You need Android Studio and a Firebase project of your own. [SETUP.md](SETUP.md) walks through
+it step by step: making the Firebase project, building a debug APK, and making a signing key
+for a release build.
 
 ## License
 
-Mogar's own code is under the [MIT License](LICENSE). The font and the map data keep their
-own licenses, named above.
+Mogar's own code is under the [MIT License](LICENSE). What it builds on keeps its own licenses:
+
+- The map tiles come from [OpenFreeMap](https://openfreemap.org), drawn with
+  [MapLibre](https://maplibre.org), on
+  [OpenStreetMap](https://www.openstreetmap.org/copyright) data.
+- The font is [Figtree](https://github.com/erikdkennedy/figtree), bundled under the
+  SIL Open Font License (`licenses/figtree-OFL.txt`).
 
 ## Status
 
