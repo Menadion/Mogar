@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,11 +44,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
@@ -59,6 +67,18 @@ import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import java.util.Locale
 
+// What survives a rotation while the editor is open (the catalogue's "preserve screen state"). The
+// open rule goes through SharingReminders' own text form, so there is one format and no second one
+// to keep in step; the chosen days go as their day numbers. An empty string stands for "no editor".
+private val editingSaver = Saver<ReminderRule?, String>(
+    save = { rule -> if (rule == null) "" else SharingReminders.encode(listOf(rule)) },
+    restore = { text -> SharingReminders.decode(text).firstOrNull() },
+)
+private val daysSaver = Saver<Set<DayOfWeek>, ArrayList<Int>>(
+    save = { days -> ArrayList(days.map { it.value }) },
+    restore = { values -> values.map { DayOfWeek.of(it) }.toSet() },
+)
+
 // Sharing reminders, set from Settings (M, 2026-11-27): a list of rules, each one a time, some days
 // and "turn on" or "turn off". Every change goes through SharingReminders.saveRules, which also
 // re-arms the alarm, so nothing here touches the alarm itself.
@@ -68,7 +88,7 @@ fun RemindersScreen(onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var rules by remember { mutableStateOf(SharingReminders.rules(context)) }
     // The rule open in the editor: an existing one, or a fresh one with the next free id.
-    var editing by remember { mutableStateOf<ReminderRule?>(null) }
+    var editing by rememberSaveable(stateSaver = editingSaver) { mutableStateOf<ReminderRule?>(null) }
     var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
 
     // Back from Android's notification settings: the answer may have changed while this was open.
@@ -116,7 +136,11 @@ fun RemindersScreen(onBack: () -> Unit) {
                     if (!notificationsOn) {
                         Surface(shape = MaterialTheme.shapes.medium, color = colors.errorContainer, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.reminders_notifications_off), color = colors.onErrorContainer)
+                                Text(
+                                    stringResource(R.string.reminders_notifications_off),
+                                    color = colors.onErrorContainer,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
                                 TextButton(onClick = {
                                     context.startActivity(
                                         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -131,7 +155,11 @@ fun RemindersScreen(onBack: () -> Unit) {
                         Group(stringResource(R.string.reminders_list)) {
                             rules.forEachIndexed { index, rule ->
                                 if (index > 0) Divider()
-                                Surface(onClick = { editing = rule }, color = colors.surfaceContainerLowest, modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    onClick = { editing = rule },
+                                    color = colors.surfaceContainerLowest,
+                                    modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+                                ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -194,8 +222,8 @@ private fun ReminderEditor(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val time = rememberTimePickerState(start.hour, start.minute, DateFormat.is24HourFormat(context))
-    var days by remember { mutableStateOf(start.days) }
-    var action by remember { mutableStateOf(start.action) }
+    var days by rememberSaveable(stateSaver = daysSaver) { mutableStateOf(start.days) }
+    var action by rememberSaveable { mutableStateOf(start.action) }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -210,12 +238,13 @@ private fun ReminderEditor(
                             SegmentedButton(
                                 selected = action == value,
                                 onClick = { action = value },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
                             ) { Text(stringResource(label)) }
                         }
                 }
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = time) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DayOfWeek.values().forEach { day ->
                         FilterChip(
                             selected = day in days,
@@ -228,7 +257,12 @@ private fun ReminderEditor(
                     }
                 }
                 if (days.isEmpty()) {
-                    Text(stringResource(R.string.reminders_pick_a_day), style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                    Text(
+                        stringResource(R.string.reminders_pick_a_day),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
             }
         },
@@ -239,7 +273,7 @@ private fun ReminderEditor(
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (canDelete) TextButton(onClick = onDelete) { Text(stringResource(R.string.delete), color = colors.error) }
                 TextButton(onClick = onClose) { Text(stringResource(R.string.cancel)) }
             }
