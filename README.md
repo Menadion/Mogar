@@ -1,6 +1,8 @@
 # Mogar
 
-[![Tests](https://github.com/Menadion/Mogar/actions/workflows/tests.yml/badge.svg)](https://github.com/Menadion/Mogar/actions/workflows/tests.yml)
+<p align="center">
+  <a href="https://github.com/Menadion/Mogar/actions/workflows/tests.yml"><img src="https://github.com/Menadion/Mogar/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+</p>
 
 A small Android app that shows a family on one map.
 
@@ -15,6 +17,15 @@ parents who are not phone people: one map, one switch, nothing to learn.
 </p>
 
 <p align="center"><sub>The people in these pictures are made up.</sub></p>
+
+## Quick start
+
+**Just use it.** Download `Mogar.apk` from the
+[latest release](https://github.com/Menadion/Mogar/releases/latest), open it from the Files
+app, and allow the install. Start a family or type a code someone gave you.
+
+**Run your own.** Make a Firebase project, put its `google-services.json` in `app/`, then
+`./gradlew assembleDebug`. The full steps are under [Building it yourself](#building-it-yourself).
 
 ## What it does
 
