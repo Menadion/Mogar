@@ -22,7 +22,8 @@ parents who are not phone people: one map, one switch, nothing to learn.
 
 **Just use it.** Download `Mogar.apk` from the
 [latest release](https://github.com/Menadion/Mogar/releases/latest), open it from the Files
-app, and allow the install. Start a family or type a code someone gave you.
+app, and allow the install. Start a family or type a code someone gave you. The release
+uses my Firebase project, see [Privacy](#privacy).
 
 **Run your own.** Make a Firebase project, put its `google-services.json` in `app/`, then
 `./gradlew assembleDebug`. The full steps are under [Building it yourself](#building-it-yourself).
@@ -45,8 +46,19 @@ app, and allow the install. Start a family or type a code someone gave you.
 
 Only what the map needs: a name, a family code, the latest location (overwritten each time,
 no history), battery, last seen, an optional picture shrunk to 128 pixels, and an optional
-phone number seen only by the family. Sign-in is anonymous. Nothing else, no emails. Data lives in a Firebase project owned
-by the family that runs the app.
+phone number seen only by the family. Sign-in is anonymous. Nothing else, no emails. Data
+lives in a Firebase project: mine if you use the release APK, yours if you build it yourself
+(see [Privacy](#privacy)).
+
+## Privacy
+
+The release APK uses a Firebase project I own, so I can technically read every family's data.
+I don't look at locations. I read only the feedback people send from Settings and the
+settings-page reports phones can opt in to. Families can't see each other.
+
+Leaving a family in the app deletes your record from it: name, location, picture, phone number.
+If you would rather not trust any of this, [build it yourself](#building-it-yourself) and the
+data is yours alone.
 
 ## Installing
 
