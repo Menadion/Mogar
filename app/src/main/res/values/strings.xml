@@ -305,6 +305,8 @@
     <string name="reminder_row_off">%1$s · Turn off sharing</string>
     <string name="reminder_already_on">Location sharing is already on</string>
     <string name="reminder_already_off">Location sharing is already off</string>
+    <string name="reminder_done_on">Location sharing is on</string>
+    <string name="reminder_done_off">Location sharing is off</string>
     <string name="reminder_on_body">Tap to turn it on.</string>
     <string name="reminder_off_body">Tap to turn it off.</string>
     <string name="sharing_stopped_title">Sharing stopped</string>

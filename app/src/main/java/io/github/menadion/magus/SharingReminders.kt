@@ -165,6 +165,7 @@ object SharingReminders {
     // stacking. 1 to 4 are taken by the sharer, the updater and the stopped notice.
     private const val ID_ON = 10
     private const val ID_OFF = 11
+    private const val ID_DONE = 12
     private const val ALARM_REQUEST = 20
 
     // Put on the notification's intent: "on" or "off". Read by MainActivity when it is tapped.
@@ -217,22 +218,52 @@ object SharingReminders {
     // on device location" box has to be shown), "Allow all the time" is granted and the Keep
     // running intro has been seen (the two other things the pill's steps would ask). The
     // location service may start from a notification tap, which Android treats as him acting on
-    // Mogar; the same start from a plain background call is refused.
+    // Mogar; the same start from a plain background call is refused. Turning off always works in
+    // place. Either way a quiet notification says what happened, since no screen does.
     fun tapInPlace(context: Context, action: ReminderAction): Boolean {
         if (Family.savedCode(context) == null) return true // nothing to act on, as ReminderTap.take
-        if (action != ReminderAction.ON) return false
-        if (Family.isSharing(context)) return true // flipped by hand since the reminder was posted
-        val ready = PhoneLocation.canReport(context) &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED &&
-            KeepRunning.introShown(context)
-        if (!ready) return false
-        Family.setSharing(context, true)
-        if (!ShareService.start(context)) {
-            Family.setSharing(context, false)
-            return false
+        val on = action == ReminderAction.ON
+        if (Family.isSharing(context) == on) { // flipped by hand since the reminder was posted
+            confirm(context, if (on) R.string.reminder_already_on else R.string.reminder_already_off)
+            return true
         }
+        if (on) {
+            val ready = PhoneLocation.canReport(context) &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED &&
+                KeepRunning.introShown(context)
+            if (!ready) return false
+            Family.setSharing(context, true)
+            if (!ShareService.start(context)) {
+                Family.setSharing(context, false)
+                return false
+            }
+        } else {
+            // Off is theirs to give and needs no screen: it takes effect at once, as the pill does.
+            Family.setSharing(context, false)
+            ShareService.stop(context)
+        }
+        confirm(context, if (on) R.string.reminder_done_on else R.string.reminder_done_off)
         return true
+    }
+
+    // With no screen to say it worked, a quiet notification does. Its own slot, not the reminder's:
+    // the reminder is auto-cancelled by the tap itself, and a notice posted into the same slot can
+    // lose the race. Left up and swipeable, silent. The next reminder clears it (see post).
+    private fun confirm(context: Context, text: Int) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, context.getString(R.string.channel_sharing_reminders), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        manager.notify(
+            ID_DONE,
+            NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle(context.getString(text))
+                .setSilent(true)
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     // A question, never an action: only his tap changes sharing. Skipped when sharing is already
@@ -242,6 +273,7 @@ object SharingReminders {
         val manager = context.getSystemService(NotificationManager::class.java)
         val on = rule.action == ReminderAction.ON
         manager.cancel(if (on) ID_OFF else ID_ON)
+        manager.cancel(ID_DONE) // last time's "sharing is off" must not sit beside a new question
         val mine = if (on) ID_ON else ID_OFF
         if (Family.savedCode(context) == null || Family.isSharing(context) == on) {
             manager.cancel(mine)
