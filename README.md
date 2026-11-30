@@ -1,5 +1,7 @@
 # Mogar
 
+[![Tests](https://github.com/Menadion/Mogar/actions/workflows/tests.yml/badge.svg)](https://github.com/Menadion/Mogar/actions/workflows/tests.yml)
+
 A small Android app that shows a family on one map.
 
 Everyone installs it from a file, joins a family with a six-letter code, and sees each other
@@ -12,7 +14,7 @@ parents who are not phone people: one map, one switch, nothing to learn.
   <img src="docs/screenshots/keep-running.webp" width="230" alt="The Keep Mogar running screen, two settings to do once">
 </p>
 
-The family in these pictures is made up.
+<p align="center"><sub>The people in these pictures are made up.</sub></p>
 
 ## What it does
 
