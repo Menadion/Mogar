@@ -66,6 +66,7 @@ class ShareService : Service() {
 
     @SuppressLint("MissingPermission") // start() only runs this after checking the permission
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val fromReminder = intent?.getBooleanExtra(EXTRA_FROM_REMINDER, false) == true
         try {
             ServiceCompat.startForeground(
                 this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
@@ -74,10 +75,15 @@ class ShareService : Service() {
             // Android let the sharer start from the background (after a restart) but won't give it
             // location there: on Android 14+ that needs the battery exemption from 'Keep Mogar running'.
             // Don't crash; ask them to open Mogar, which starts it from the foreground.
+            // A reminder tap had already switched sharing on: switch it back off, so the family never
+            // sees a green dot that is not sending (M, 2026-12-02).
+            if (fromReminder) Family.setSharing(this, false)
             showStoppedNotice(this)
             stopSelf()
             return START_NOT_STICKY
         }
+        // Only now is sharing really running, so only now does a reminder tap get its "it's on".
+        if (fromReminder) SharingReminders.confirm(this, R.string.reminder_done_on)
         if (!listening) {
             listening = true
             // Balanced: Wi-Fi and cell towers, roughly 100 m, light on battery.
@@ -118,6 +124,8 @@ class ShareService : Service() {
     }
 
     companion object {
+        private const val EXTRA_FROM_REMINDER = "fromReminder"
+
         // True while the background sharer is alive in this process.
         @Volatile var isRunning = false
 
@@ -128,7 +136,9 @@ class ShareService : Service() {
         // Starts sharing if it's switched on and location is allowed. Safe to call more than once.
         // fromBackground: called with no screen open (after a restart), which needs "Allow all the time".
         // Returns whether the sharer was asked to start.
-        fun start(context: Context, fromBackground: Boolean = false): Boolean {
+        // fromReminder: started by a reminder tap with no screen open. onStartCommand then posts the
+        // "it's on" notice itself, once the start has really worked, or undoes the switch if not.
+        fun start(context: Context, fromBackground: Boolean = false, fromReminder: Boolean = false): Boolean {
             if (!wanted(context)) return false
             if (!hasLocationPermission(context)) return false
             if (fromBackground && ContextCompat.checkSelfPermission(
@@ -140,7 +150,10 @@ class ShareService : Service() {
                 return false
             }
             return try {
-                ContextCompat.startForegroundService(context, Intent(context, ShareService::class.java))
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, ShareService::class.java).putExtra(EXTRA_FROM_REMINDER, fromReminder),
+                )
                 true
             } catch (e: IllegalStateException) {
                 // Android 12+ throws ForegroundServiceStartNotAllowedException (an IllegalStateException)
