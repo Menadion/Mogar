@@ -332,6 +332,8 @@ private fun ChoiceRow(label: String, choices: List<Pair<String, String>>, select
                 SegmentedButton(
                     selected = selected == value,
                     onClick = { onPick(value) },
+                    // Material's own height is 40 dp, under the 48 dp touch target (as RemindersScreen).
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
                 ) { Text(text) }
             }

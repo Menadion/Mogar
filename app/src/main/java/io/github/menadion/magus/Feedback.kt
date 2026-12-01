@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -94,6 +95,7 @@ fun FeedbackDialog(onClose: () -> Unit) {
                                 selected = worked == value,
                                 // Tapping the picked one again clears it, since the question is optional.
                                 onClick = { worked = if (worked == value) null else value },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
                             ) { Text(text) }
                         }

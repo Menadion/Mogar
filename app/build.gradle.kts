@@ -16,6 +16,14 @@ android {
         targetSdk = 37
         versionCode = 18
         versionName = "0.15.1"
+        // Whose GitHub releases the in-app updater offers. Set in gradle.properties
+        // (mogar.updateRepo); empty switches update checks off. See SETUP.md.
+        val updateRepo = (project.findProperty("mogar.updateRepo") as String?)?.trim().orEmpty()
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     // Release signing: keystore.properties (git-ignored) points at the key outside the repo.

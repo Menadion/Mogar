@@ -36,15 +36,15 @@ rules from the command line, which you do not need.
 ## 2. Point updates at your own releases
 
 Mogar checks GitHub once a day for a newer version. It checks mine. Find this line in
-`app/src/main/java/io/github/menadion/magus/Updates.kt`:
+`gradle.properties`:
 
-```kotlin
-private const val LATEST = "https://api.github.com/repos/Menadion/Mogar/releases/latest"
+```properties
+mogar.updateRepo=Menadion/Mogar
 ```
 
 and change `Menadion/Mogar` to your own fork, or the app will offer my releases to your phone.
 (Android would refuse to install mine over yours, since the signing keys differ, but the offer
-is still wrong.)
+is still wrong.) Leave it empty (`mogar.updateRepo=`) to switch update checks off.
 
 ## 3. Build a debug APK
 

@@ -43,7 +43,9 @@ import java.time.LocalDate
 // The new version is downloaded inside Mogar and handed to Android's installer from the same
 // button: Download, Downloading… 45%, Install (M's flow, 2026-09-26).
 object Updates {
-    private const val LATEST = "https://api.github.com/repos/Menadion/Mogar/releases/latest"
+    // Whose releases to offer: mogar.updateRepo in gradle.properties, so a self-built copy points at
+    // its own fork instead of offering releases signed with a key it cannot install over.
+    private val LATEST = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"
     private const val CHANNEL_ID = "updates"
     // The sharing reminder is 1; the download's progress is its own notification beside it.
     private const val NOTIFICATION_ID = 2
@@ -142,7 +144,9 @@ object Updates {
     }
 
     // Null when there is no release yet: GitHub answers 404 until the first one is published.
+    // Also null when the build names no repo (mogar.updateRepo left empty): nothing is ever offered.
     private fun fetchLatest(context: Context): Release? {
+        if (BuildConfig.UPDATE_REPO.isEmpty()) return null
         val connection = (URL(LATEST).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 10_000
