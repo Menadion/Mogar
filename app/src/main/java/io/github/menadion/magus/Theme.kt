@@ -10,7 +10,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -144,6 +146,11 @@ private val MogarShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp), // sheets (top corners), dialogs
 )
 
+// Whether Mogar is drawing dark: its own Theme setting, or the phone's when that is Auto. Android's
+// -night resource folders follow the phone only, so anything picked per theme (the tour's pictures)
+// reads this instead, or a phone set to Light with Mogar forced to Dark would get the wrong one.
+val LocalMogarDark = staticCompositionLocalOf { false }
+
 @Composable
 fun MogarTheme(content: @Composable () -> Unit) {
     val dark = when (ThemeSetting.mode) {
@@ -163,10 +170,12 @@ fun MogarTheme(content: @Composable () -> Unit) {
         }
     }
 
-    MaterialTheme(
-        colorScheme = if (dark) DarkScheme else LightScheme,
-        typography = MogarTypography,
-        shapes = MogarShapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalMogarDark provides dark) {
+        MaterialTheme(
+            colorScheme = if (dark) DarkScheme else LightScheme,
+            typography = MogarTypography,
+            shapes = MogarShapes,
+            content = content,
+        )
+    }
 }

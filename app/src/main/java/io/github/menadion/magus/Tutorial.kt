@@ -64,24 +64,26 @@ object Tutorial {
     fun markSeen(context: Context) = prefs(context).edit().putBoolean("tutorialSeen", true).apply()
 }
 
-// One picture, one sentence or two, and the rectangle they point at, as fractions of the picture.
+// One picture per theme, one sentence or two, and the rectangle they point at, as fractions of the
+// picture. Light and dark are the same screen in the same place, so one rectangle serves both.
 private class Slide(
-    @DrawableRes val picture: Int, @StringRes val text: Int,
+    @DrawableRes val picture: Int, @DrawableRes val darkPicture: Int, @StringRes val text: Int,
     val x: Float, val y: Float, val w: Float, val h: Float,
 )
 
 // The pictures are 1080 x 2400 screenshots scaled to 720 x 1600; fractions don't care.
+// Re-shot on 0.15.2, 2026-12-02, in both themes (M's ask); the rectangles were measured off those.
 private const val PICTURE_ASPECT = 1080f / 2400f
 
 private val SLIDES = listOf(
-    Slide(R.drawable.tut_map, R.string.tut_map, 0.03f, 0.835f, 0.94f, 0.135f),
-    Slide(R.drawable.tut_card, R.string.tut_card, 0.03f, 0.695f, 0.94f, 0.275f),
-    Slide(R.drawable.tut_notice, R.string.tut_notice, 0.03f, 0.235f, 0.94f, 0.135f),
-    Slide(R.drawable.tut_update, R.string.tut_update, 0.03f, 0.53f, 0.94f, 0.175f),
-    Slide(R.drawable.tut_protect, R.string.tut_protect, 0.12f, 0.622f, 0.76f, 0.07f),
-    Slide(R.drawable.tut_keep, R.string.tut_keep, 0.03f, 0.22f, 0.94f, 0.415f),
+    Slide(R.drawable.tut_map, R.drawable.tut_map_dark, R.string.tut_map, 0.03f, 0.827f, 0.94f, 0.144f),
+    Slide(R.drawable.tut_card, R.drawable.tut_card_dark, R.string.tut_card, 0.03f, 0.695f, 0.94f, 0.275f),
+    Slide(R.drawable.tut_notice, R.drawable.tut_notice_dark, R.string.tut_notice, 0.03f, 0.245f, 0.94f, 0.125f),
+    Slide(R.drawable.tut_update, R.drawable.tut_update_dark, R.string.tut_update, 0.03f, 0.583f, 0.94f, 0.217f),
+    Slide(R.drawable.tut_protect, R.drawable.tut_protect_dark, R.string.tut_protect, 0.13f, 0.627f, 0.74f, 0.063f),
+    Slide(R.drawable.tut_keep, R.drawable.tut_keep_dark, R.string.tut_keep, 0.03f, 0.222f, 0.94f, 0.48f),
     // The way back here (M's ask, 2026-09-27).
-    Slide(R.drawable.tut_settings, R.string.tut_again, 0.03f, 0.695f, 0.94f, 0.09f),
+    Slide(R.drawable.tut_settings, R.drawable.tut_settings_dark, R.string.tut_again, 0.03f, 0.79f, 0.94f, 0.07f),
 )
 
 @Composable
@@ -161,7 +163,8 @@ private fun SlidePage(slide: Slide) {
                 .border(1.dp, colors.outlineVariant, shape)
         ) {
             Image(
-                painterResource(slide.picture), contentDescription = null,
+                painterResource(if (LocalMogarDark.current) slide.darkPicture else slide.picture),
+                contentDescription = null,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds,
             )
             Box(
