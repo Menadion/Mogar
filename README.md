@@ -26,9 +26,18 @@ as a dot on the map, with a name, when they were last seen, and their battery. I
 parents who are not phone people: one map, one switch, nothing to learn.
 
 <p align="center">
-  <img src="docs/screenshots/map.webp" width="230" alt="The family map: three people as dots, with a Family strip along the bottom">
-  <img src="docs/screenshots/person-card.webp" width="230" alt="One person's card: sharing, last seen, battery, and Call and Text buttons">
-  <img src="docs/screenshots/keep-running.webp" width="230" alt="The Keep Mogar running screen, two settings to do once">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.webp">
+    <img src="docs/screenshots/map.webp" width="230" alt="The family map: three people as dots, with a Family strip along the bottom">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/person-card-dark.webp">
+    <img src="docs/screenshots/person-card.webp" width="230" alt="One person's card: sharing, last seen, battery, and Call and Text buttons">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/keep-running-dark.webp">
+    <img src="docs/screenshots/keep-running.webp" width="230" alt="The Keep Mogar running screen, two settings to do once">
+  </picture>
 </p>
 
 <p align="center"><sub>The people in these pictures are made up.</sub></p>
