@@ -238,8 +238,8 @@ object SharingReminders {
                 Family.setSharing(context, false)
                 return false
             }
-            // No notice here: Android accepting the start is not the sharer running. ShareService
-            // posts "it's on" once it really is, or switches sharing back off (M, 2026-12-02).
+            // No notice: the sharer's own notification shows it is on, and if Android refuses it
+            // ShareService switches sharing back off (M, 2026-12-02).
             return true
         }
         // Off is theirs to give and needs no screen: it takes effect at once, as the pill does.
@@ -252,7 +252,7 @@ object SharingReminders {
     // With no screen to say it worked, a quiet notification does. Its own slot, not the reminder's:
     // the reminder is auto-cancelled by the tap itself, and a notice posted into the same slot can
     // lose the race. Left up and swipeable, silent. The next reminder clears it (see post).
-    fun confirm(context: Context, text: Int) {
+    private fun confirm(context: Context, text: Int) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, context.getString(R.string.channel_sharing_reminders), NotificationManager.IMPORTANCE_DEFAULT),

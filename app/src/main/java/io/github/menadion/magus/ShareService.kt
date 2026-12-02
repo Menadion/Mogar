@@ -82,8 +82,8 @@ class ShareService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Only now is sharing really running, so only now does a reminder tap get its "it's on".
-        if (fromReminder) SharingReminders.confirm(this, R.string.reminder_done_on)
+        // No "it's on" for a reminder tap: the notification above is the proof, and a second one
+        // saying the same thing was noise (M, 2026-12-02).
         if (!listening) {
             listening = true
             // Balanced: Wi-Fi and cell towers, roughly 100 m, light on battery.
