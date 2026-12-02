@@ -151,6 +151,13 @@ private val MogarShapes = Shapes(
 // reads this instead, or a phone set to Light with Mogar forced to Dark would get the wrong one.
 val LocalMogarDark = staticCompositionLocalOf { false }
 
+// True while the map itself is what sits under the status bar. The map's tiles are light in both
+// themes, so the clock and battery stay dark there even in the dark theme (found 2026-12-02: white
+// icons on a light map). Undo this if the map ever gets dark tiles.
+object StatusBarOverMap {
+    var active by mutableStateOf(false)
+}
+
 @Composable
 fun MogarTheme(content: @Composable () -> Unit) {
     val dark = when (ThemeSetting.mode) {
@@ -159,13 +166,14 @@ fun MogarTheme(content: @Composable () -> Unit) {
         else -> isSystemInDarkTheme()
     }
 
-    // The clock and battery in the status bar flip to light on a dark background.
+    // The clock and battery in the status bar flip to light on a dark background, except over the map.
+    val overMap = StatusBarOverMap.active
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val bars = WindowCompat.getInsetsController(window, view)
-            bars.isAppearanceLightStatusBars = !dark
+            bars.isAppearanceLightStatusBars = !dark || overMap
             bars.isAppearanceLightNavigationBars = !dark
         }
     }

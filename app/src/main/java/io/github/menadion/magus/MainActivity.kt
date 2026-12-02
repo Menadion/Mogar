@@ -701,6 +701,15 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         ConsentDialog(onAnswered = { showConsent = false })
     }
 
+    // Whether the map is what shows under the status bar: no full-screen page over it. Boxes
+    // (consent, What's new, the radius window) leave the map showing round them, so they count as map.
+    val tourShowing = showTutorial && !showKeepRunning && !explainBackground && !showConsent
+    val mapOnTop = !showFamilyPage && !showSettings && !showReminders && !showKeepRunning && !tourShowing
+    DisposableEffect(mapOnTop) {
+        StatusBarOverMap.active = mapOnTop
+        onDispose { StatusBarOverMap.active = false }
+    }
+
     // After an update, once the map itself is showing: never over another screen or box.
     if (showWhatsNew && !showSettings && !showKeepRunning && !showFamilyPage && !explainBackground && !showTutorial && !showConsent) {
         WhatsNewDialog(onClose = {

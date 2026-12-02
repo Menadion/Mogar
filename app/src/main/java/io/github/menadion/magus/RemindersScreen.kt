@@ -6,8 +6,12 @@ import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +26,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -49,9 +52,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
@@ -210,7 +216,7 @@ fun RemindersScreen(onBack: () -> Unit) {
 }
 
 // The editor for one rule: the time, the days, and what the reminder asks for.
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReminderEditor(
     start: ReminderRule,
@@ -244,16 +250,45 @@ private fun ReminderEditor(
                         }
                 }
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = time) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // One row of seven round letters, filled when picked (M's pick, 2026-12-02): the chips
+                // before this wrapped onto a second line and grew a tick when picked, so the row
+                // jumped about. Each letter is a 48 dp tall target; screen readers get the full name.
+                Row(modifier = Modifier.fillMaxWidth()) {
                     DayOfWeek.values().forEach { day ->
-                        FilterChip(
-                            selected = day in days,
-                            onClick = { days = if (day in days) days - day else days + day },
-                            label = { Text(day.getDisplayName(TextStyle.SHORT, Locale.getDefault())) },
-                            leadingIcon = if (day in days) {
-                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            } else null,
-                        )
+                        val on = day in days
+                        val name = day.getDisplayName(TextStyle.FULL, Locale.getDefault())
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .toggleable(
+                                    value = on,
+                                    interactionSource = null,
+                                    indication = ripple(bounded = false, radius = 22.dp),
+                                    role = Role.Checkbox,
+                                    onValueChange = { days = if (it) days + day else days - day },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .widthIn(max = 40.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .background(if (on) colors.primary else Color.Transparent, CircleShape)
+                                    .border(1.dp, if (on) colors.primary else colors.outline, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    day.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (on) colors.onPrimary else colors.onSurface,
+                                    // The toggle merges this up, so the name sits with its ticked state.
+                                    modifier = Modifier.clearAndSetSemantics { contentDescription = name },
+                                )
+                            }
+                        }
                     }
                 }
                 if (days.isEmpty()) {
