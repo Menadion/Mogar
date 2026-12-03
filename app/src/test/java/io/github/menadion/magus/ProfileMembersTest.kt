@@ -1,0 +1,86 @@
+package io.github.menadion.magus
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// profileMembers (People.kt) folds a paired person's phones into one entry. The anchor (earliest
+// pairedAt, null first) keeps the name; the position comes from the phone that stands: sharing
+// beats not sharing, then higher battery wins; with nobody sharing, the most recently seen stands
+// and the entry reads paused. Phones sharing my own personId are left out. Unpaired members pass
+// through untouched. Written before the paired-profile row bug (Build Log, 0.13 step 2) is touched.
+class ProfileMembersTest {
+    private val now = 1_700_000_000_000L
+
+    private fun phone(
+        uid: String, person: String?, pairedAt: Long? = null, sharing: Boolean = true,
+        battery: Int = 50, seenAgoMin: Int = 1, placed: Boolean = true,
+    ) = Member(
+        uid, "name-$uid",
+        lat = if (placed) 14.0 + uid.length else null, lng = if (placed) 121.0 else null,
+        battery = battery, updatedAtMillis = now - seenAgoMin * 60_000L, sharing = sharing,
+        personId = person, pairedAtMillis = pairedAt,
+    )
+
+    @Test fun anUnpairedMemberPassesThroughUntouched() {
+        val solo = phone("solo", person = null)
+        assertEquals(listOf(solo), profileMembers(listOf(solo), myPersonId = null))
+    }
+
+    @Test fun myOtherPhoneIsLeftOut() {
+        val mine = phone("mine", person = "me", pairedAt = 5)
+        val other = phone("other", person = null)
+        assertEquals(listOf(other), profileMembers(listOf(mine, other), myPersonId = "me"))
+    }
+
+    @Test fun twoPhonesBecomeOneEntryNamedForTheAnchor() {
+        val anchor = phone("a", person = "p", pairedAt = null)
+        val second = phone("bb", person = "p", pairedAt = 10)
+        val result = profileMembers(listOf(second, anchor), myPersonId = null)
+        assertEquals(1, result.size)
+        assertEquals("a", result[0].uid)
+        assertEquals("name-a", result[0].name)
+    }
+
+    @Test fun aSharingPhoneBeatsAFullerOneThatIsNot() {
+        val anchor = phone("a", person = "p", sharing = false, battery = 90)
+        val second = phone("bb", person = "p", pairedAt = 10, sharing = true, battery = 20)
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        assertEquals(second.lat, stood.lat)
+        assertEquals(20, stood.battery)
+        assertTrue(stood.sharing)
+    }
+
+    @Test fun amongSharersTheHigherBatteryStands() {
+        val anchor = phone("a", person = "p", battery = 30)
+        val second = phone("bb", person = "p", pairedAt = 10, battery = 70)
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        assertEquals(second.lat, stood.lat)
+        assertEquals(70, stood.battery)
+    }
+
+    @Test fun withNobodySharingTheMostRecentlySeenStandsAndReadsPaused() {
+        val anchor = phone("a", person = "p", sharing = false, seenAgoMin = 30)
+        val second = phone("bb", person = "p", pairedAt = 10, sharing = false, seenAgoMin = 5)
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        assertEquals(second.lat, stood.lat)
+        assertEquals(second.updatedAtMillis, stood.updatedAtMillis)
+        assertFalse(stood.sharing)
+    }
+
+    @Test fun withNoPhonePlacedTheAnchorStandsAsItIs() {
+        val anchor = phone("a", person = "p", placed = false)
+        val second = phone("bb", person = "p", pairedAt = 10, placed = false)
+        assertEquals(listOf(anchor), profileMembers(listOf(anchor, second), myPersonId = null))
+    }
+
+    @Test fun theEntryKeepsThePlaceOfItsFirstPhone() {
+        val before = phone("x", person = null)
+        val second = phone("bb", person = "p", pairedAt = 10)
+        val after = phone("y", person = null)
+        val anchor = phone("a", person = "p")
+        val uids = profileMembers(listOf(before, second, after, anchor), myPersonId = null).map { it.uid }
+        assertEquals(listOf("x", "a", "y"), uids)
+    }
+}
