@@ -275,12 +275,16 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     var locationAsk by remember { mutableIntStateOf(0) }
 
     var members by remember { mutableStateOf(emptyList<Member>()) }
+    var membersLoaded by remember(code) { mutableStateOf(false) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var selectedUid by remember { mutableStateOf<String?>(null) }
     // Show everyone stays up from the first pick until it's tapped; closing a card leaves the map
     // where it is (M's call, 2026-09-26). Each tap bumps fitRequest, which the map answers.
     var zoomedIn by remember { mutableStateOf(false) }
     var fitRequest by remember { mutableIntStateOf(0) }
+    // Bumped when a member card is closed via its X button or Back (not empty map / Show everyone),
+    // so a card opened from a group bubble returns to that group bubble.
+    var cardDismissed by remember { mutableIntStateOf(0) }
     // Bumped each time the weather switch goes ON, so the map can pull in from a zoom where the
     // satellite is hidden (see WEATHER_ZOOM). Only a tap bumps it: opening the app with weather
     // already on leaves the camera alone.
@@ -332,6 +336,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             members = list.filter { it.uid != myUid }
             me = list.find { it.uid == myUid }
             me?.let { Family.cachePhoto(context, it.photo) }
+            membersLoaded = true
         }
         val nameWatch = Family.listenFamily(context) { name, createdBy ->
             if (name != null) familyName = name
@@ -461,6 +466,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().onSizeChanged { screenSize = it }) {
         FamilyMap(
             members = shown,
+            membersLoaded = membersLoaded,
             colors = personColors,
             onProjected = { dotPoints.value = it },
             me = me,
@@ -471,6 +477,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             paddingBottom = { bottomHeight },
             onNotice = { notice = it },
             fitRequest = fitRequest,
+            cardDismissed = cardDismissed,
             weatherZoomAsk = weatherZoomAsk,
             locationAsk = locationAsk,
             // What the phone answered about reporting a position, either when Mogar opened or
@@ -545,6 +552,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         }
         val panelOpen = showList || selected != null
         fun closePanel() {
+            if (selectedUid != null && !showList) cardDismissed++
             showList = false
             selectedUid = null
         }
@@ -590,7 +598,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                                 onClose = { showList = false },
                             )
                         } else {
-                            shown?.let { MemberCard(person = it, now = now, onClose = { selectedUid = null }) }
+                            shown?.let { MemberCard(person = it, now = now, onClose = { closePanel() }) }
                         }
                     }
                 }
@@ -751,6 +759,7 @@ private fun isGranted(context: Context, permission: String) =
 @Composable
 fun FamilyMap(
     members: List<Member>,
+    membersLoaded: Boolean,
     colors: Map<String, Int>, // each member's own colour, from PersonColors
     onProjected: (List<MapSpot>) -> Unit, // where each dot sits on screen, after every camera move
     me: Member?,
@@ -760,6 +769,7 @@ fun FamilyMap(
     paddingTop: Int,
     paddingBottom: () -> Int, // read when the camera moves, so a panel that just opened counts
     fitRequest: Int, // goes up by one each time Show everyone is tapped
+    cardDismissed: Int, // goes up by one each time a member card is closed via X or Back
     weatherZoomAsk: Int, // goes up by one each time weather is switched on
     locationAsk: Int, // goes up by one each time the sharing pill asks the phone again
     onLocationSettled: (allowed: Boolean) -> Unit, // true when this phone will report a position
@@ -834,6 +844,10 @@ fun FamilyMap(
     // group holding all of them still exists (see the grouping effect), so a zoom that pulls an
     // overlap-only group apart closes it. bubbleTap goes up on each tap that should fly the camera in.
     var bubbleUids by remember { mutableStateOf<List<String>?>(null) }
+    var returnBubbleUids by remember { mutableStateOf<List<String>?>(null) }
+    var returnCamera by remember { mutableStateOf<CameraPosition?>(null) }
+    var pendingReturnBubble by remember { mutableStateOf<List<String>?>(null) }
+    var fromBubbleUid by remember { mutableStateOf<String?>(null) }
     var bubbleTap by remember { mutableIntStateOf(0) }
     var camTick by remember { mutableIntStateOf(0) } // goes up as the camera moves, so the bubble follows its spot
     val currentOnGroupTapped by rememberUpdatedState { uids: List<String> -> bubbleUids = uids; bubbleTap++ }
@@ -929,10 +943,19 @@ fun FamilyMap(
         }
     }
 
-    // What the map area shows until the map is really there. MapLibre answers both questions
-    // itself: did a frame finish with its tiles on it, and did loading actually fail. Nothing here
-    // is a fixed delay, so the indicator lasts as long as this phone needs and no longer.
-    val loadState = remember { mutableStateOf(MapLoadState.LOADING) }
+    // What the map area shows until both the map and the first family list are ready. MapLibre
+    // answers when a full frame is drawn or loading fails, and Firestore answers when the family
+    // list arrives; once both are in, the map, dots and far-away edge markers appear together.
+    var mapRendered by remember { mutableStateOf(false) }
+    var mapFailed by remember { mutableStateOf(false) }
+    var familyDrawn by remember { mutableStateOf(false) }
+    var loadTimedOut by remember { mutableStateOf(false) }
+    val loadState = resolveMapLoadState(
+        mapRendered = mapRendered,
+        mapFailed = mapFailed,
+        membersLoaded = familyDrawn,
+        timedOut = loadTimedOut,
+    )
 
     val meGrouped = groups.any { g -> FirebaseAuth.getInstance().currentUser?.uid in g }
 
@@ -943,11 +966,11 @@ fun FamilyMap(
             // them would put the indicator away while the map was still half grey.
             addOnDidFinishRenderingMapListener { fully ->
                 if (fully) {
-                    loadState.value = MapLoadState.DONE
+                    mapRendered = true
                     renderedFully++
                 }
             }
-            addOnDidFailLoadingMapListener { loadState.value = MapLoadState.FAILED }
+            addOnDidFailLoadingMapListener { mapFailed = true }
             getMapAsync { m ->
                 m.cameraPosition = CameraPosition.Builder().target(PHILIPPINES).zoom(4.8).build()
                 // No further out than a world as tall as the screen; past that, blank shows below
@@ -984,6 +1007,9 @@ fun FamilyMap(
                         currentOnGroupTapped(crowd.split(","))
                     } else {
                         bubbleUids = null
+                        returnBubbleUids = null
+                        returnCamera = null
+                        pendingReturnBubble = null
                         currentOnDotTapped(hit?.getStringProperty("uid"))
                     }
                     hit != null
@@ -1041,17 +1067,66 @@ fun FamilyMap(
         joined = result.joined
         // The bubble goes with its group: pulled apart by a zoom, or emptied by someone leaving.
         bubbleUids?.let { open -> if (groups.none { it.containsAll(open) }) bubbleUids = null }
+        // If we are zooming back out after closing a card opened from a group bubble, reopen the
+        // bubble as soon as the group reforms at the restored zoom.
+        pendingReturnBubble?.let { pending ->
+            if (groups.any { it.containsAll(pending) }) {
+                bubbleUids = pending
+                pendingReturnBubble = null
+            }
+        }
     }
 
     // Choosing a person (from the map, the family box, or the bubble itself), or Show everyone,
-    // puts the bubble away: the card or the wide view takes over.
-    LaunchedEffect(selectedUid) { if (selectedUid != null) bubbleUids = null }
-    LaunchedEffect(fitRequest) { bubbleUids = null }
+    // puts the bubble away: the card or the wide view takes over. If the person was picked outside
+    // the bubble, forget any prior group to return to.
+    LaunchedEffect(selectedUid) {
+        if (selectedUid != null) {
+            bubbleUids = null
+            pendingReturnBubble = null
+            if (selectedUid != fromBubbleUid) {
+                returnBubbleUids = null
+                returnCamera = null
+            }
+            fromBubbleUid = null
+        }
+    }
+    LaunchedEffect(cardDismissed) {
+        if (cardDismissed == 0) return@LaunchedEffect
+        val uids = returnBubbleUids ?: return@LaunchedEffect
+        val savedCam = returnCamera
+        returnBubbleUids = null
+        returnCamera = null
+        pendingReturnBubble = uids
+        val m = map
+        if (m != null && savedCam != null) {
+            m.cancelTransitions()
+            m.animateCamera(
+                CameraUpdateFactory.newCameraPosition(savedCam),
+                700,
+                object : MapLibreMap.CancelableCallback {
+                    override fun onFinish() {}
+                    override fun onCancel() { pendingReturnBubble = null }
+                },
+            )
+        }
+    }
+    LaunchedEffect(fitRequest) {
+        bubbleUids = null
+        returnBubbleUids = null
+        returnCamera = null
+        pendingReturnBubble = null
+    }
     BackHandler(enabled = bubbleUids != null) { bubbleUids = null }
 
     // Redraw the family whenever the list or the groups change, and on each 30-second recheck.
-    LaunchedEffect(style, members, now, selectedUid, groups) {
-        style?.let { showFamily(context, it, members, colors, now, selectedUid, groups, myPlace()) }
+    LaunchedEffect(style, members, membersLoaded, now, selectedUid, groups) {
+        val s = style ?: return@LaunchedEffect
+        showFamily(context, s, members, colors, now, selectedUid, groups, myPlace())
+        if (membersLoaded) {
+            map?.let { project(it) }
+            familyDrawn = true
+        }
     }
 
     // Picking a person flies the camera to them, aimed at the gap between the top card and the
@@ -1073,7 +1148,7 @@ fun FamilyMap(
             m.cancelTransitions()
             // Wait one frame, so the card that opens with this pick has been measured into paddingBottom.
             withFrameNanos { }
-            val zoom = maxOf(m.cameraPosition.zoom + 1, STREET_ZOOM)
+            val zoom = maxOf(m.cameraPosition.zoom, STREET_ZOOM)
             m.animateCamera(
                 CameraUpdateFactory.newCameraPosition(
                     CameraPosition.Builder()
@@ -1087,9 +1162,8 @@ fun FamilyMap(
         }
     }
 
-    // Tapping a group flies in on it, as close as street level and no closer, and its bubble opens
-    // over it. Already closer than that, the camera stays at its zoom. An overlap-only group that
-    // the zoom pulls apart loses its bubble in the grouping effect, which is the zoom doing the job.
+    // Tapping a group centres on it at the current zoom so the bubble opens without splitting an
+    // overlap-only group apart. Picking a member inside the bubble is what zooms in to street level.
     LaunchedEffect(map, bubbleTap) {
         val m = map ?: return@LaunchedEffect
         val open = bubbleUids ?: return@LaunchedEffect
@@ -1102,7 +1176,7 @@ fun FamilyMap(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder()
                     .target(target)
-                    .zoom(maxOf(m.cameraPosition.zoom, STREET_ZOOM))
+                    .zoom(m.cameraPosition.zoom)
                     .padding(0.0, (paddingTop + tagRoom).toDouble(), 0.0, paddingBottom().toDouble())
                     .build()
             ),
@@ -1147,36 +1221,40 @@ fun FamilyMap(
     }
 
     // The third outcome, and the only place a clock belongs: the network is alive enough not to
-    // fail and too slow to draw, so neither listener above ever fires. Without this the ripple
-    // would spread forever with nothing said. Ten seconds, because mobile data on a budget phone
-    // can honestly take that long before anything is wrong.
-    LaunchedEffect(loadState.value) {
-        if (loadState.value == MapLoadState.LOADING) {
-            delay(MAP_SLOW_AFTER_MS)
-            if (loadState.value == MapLoadState.LOADING) loadState.value = MapLoadState.SLOW
-        }
+    // fail and too slow to draw, so neither listener above ever fires. Also caps how long we wait
+    // on Firestore once the map is already drawn, so a stalled family read never traps the screen.
+    LaunchedEffect(Unit) {
+        delay(MAP_SLOW_AFTER_MS)
+        if (loadState != MapLoadState.DONE) loadTimedOut = true
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
-        MapLoadingOverlay(loadState.value)
         WeatherScrim(weatherLoading)
-        edgeMarkers { uids ->
-            currentOnDotTapped(null) // a card that was open makes way
-            currentOnGroupTapped(uids)
+        if (loadState == MapLoadState.DONE) {
+            edgeMarkers { uids ->
+                currentOnDotTapped(null) // a card that was open makes way
+                currentOnGroupTapped(uids)
+            }
+            val open = bubbleUids?.let { u -> groups.firstOrNull { g -> g.containsAll(u) } }
+            val m = map
+            val centre = if (open != null) groupCentre(open, members, FirebaseAuth.getInstance().currentUser?.uid, myPlace()) else null
+            if (open != null && m != null && centre != null) {
+                val inBubble = people.filter { it.uid in open }.sortedWith(compareBy({ !it.isYou }, { it.name.lowercase() }))
+                BubbleLayer(
+                    spot = { camTick.let { m.projection.toScreenLocation(centre) }.let { Offset(it.x, it.y) } },
+                    people = inBubble,
+                    now = now,
+                    onPick = { uid ->
+                        returnBubbleUids = open
+                        returnCamera = CameraPosition.Builder(m.cameraPosition).target(centre).build()
+                        fromBubbleUid = uid
+                        onGroupPick(uid)
+                    },
+                )
+            }
         }
-        val open = bubbleUids?.let { u -> groups.firstOrNull { g -> g.containsAll(u) } }
-        val m = map
-        val centre = if (open != null) groupCentre(open, members, FirebaseAuth.getInstance().currentUser?.uid, myPlace()) else null
-        if (open != null && m != null && centre != null) {
-            val inBubble = people.filter { it.uid in open }.sortedWith(compareBy({ !it.isYou }, { it.name.lowercase() }))
-            BubbleLayer(
-                spot = { camTick.let { m.projection.toScreenLocation(centre) }.let { Offset(it.x, it.y) } },
-                people = inBubble,
-                now = now,
-                onPick = onGroupPick,
-            )
-        }
+        MapLoadingOverlay(loadState)
     }
 }
 

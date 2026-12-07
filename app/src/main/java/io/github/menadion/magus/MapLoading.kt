@@ -41,6 +41,27 @@ import androidx.compose.ui.unit.dp
 // alive to fail, where neither callback ever fires.
 enum class MapLoadState { LOADING, SLOW, FAILED, DONE }
 
+// Decides what the loading overlay shows from the four signals that drive it:
+//   - mapRendered: MapLibre finished a full frame with tiles on it
+//   - mapFailed: MapLibre reported a load failure
+//   - membersLoaded: Firestore delivered the first family list and it has been drawn/projected
+//   - timedOut: MAP_SLOW_AFTER_MS (10 s) elapsed
+//
+// Once both the map and the family list are ready, everything appears together. If the map is ready
+// and Firestore has not answered by the timeout, lift the overlay anyway so the user is never
+// trapped on loading; the dots will appear when Firestore catches up.
+fun resolveMapLoadState(
+    mapRendered: Boolean,
+    mapFailed: Boolean,
+    membersLoaded: Boolean,
+    timedOut: Boolean,
+): MapLoadState = when {
+    mapRendered && (membersLoaded || timedOut) -> MapLoadState.DONE
+    mapFailed -> MapLoadState.FAILED
+    timedOut -> MapLoadState.SLOW
+    else -> MapLoadState.LOADING
+}
+
 private const val PEBBLE_DP = 26f
 private const val RING_DP = 5f
 private const val WAVES = 3
