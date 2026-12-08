@@ -108,4 +108,4 @@ Mogar's own code is under the [MIT License](LICENSE). What it builds on keeps it
 
 ## Status
 
-Version 0.15.3. Kotlin and Jetpack Compose, Android 8 and up, 64-bit and 32-bit ARM.
+Version 0.16.0. Kotlin and Jetpack Compose, Android 8 and up, 64-bit and 32-bit ARM.
