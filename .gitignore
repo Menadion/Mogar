@@ -17,3 +17,7 @@ design/
 
 # seed.mjs --strip-me's sidecar: the real device's lat/lng while it's testing never-reported
 tools/me-before-strip.json
+
+# rules test harness dependencies
+tools/rules-test/node_modules/
+firestore-debug.log

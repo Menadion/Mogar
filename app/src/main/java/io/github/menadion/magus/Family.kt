@@ -8,10 +8,14 @@ import android.os.BatteryManager
 import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,6 +57,24 @@ object Family {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
     private val db get() = FirebaseFirestore.getInstance()
+
+    // Every write this phone makes to its own member record goes through these two, so each one
+    // carries seenAt, the server's time of the write (see Expiry). A write that skipped it would
+    // break nothing at once; it would just stop counting as a check-in. FamilyWritesTest holds this.
+    private fun stamp(fields: Map<String, Any?>): Map<String, Any?> =
+        fields + (Expiry.SEEN_AT to FieldValue.serverTimestamp())
+    private fun DocumentReference.stampSet(fields: Map<String, Any?>, merge: Boolean = true): Task<Void> =
+        if (merge) set(stamp(fields), SetOptions.merge()) else set(stamp(fields))
+    private fun DocumentReference.stampUpdate(fields: Map<String, Any?>): Task<Void> = update(stamp(fields))
+
+    // This phone's pairing, kept here as well as in Firestore, so a record cleared as expired can be
+    // written back with its pairing (M's call, 2026-12-08). Firestore was the only copy before.
+    private fun cachePairing(context: Context, personId: String?, child: Boolean) {
+        prefs(context).edit().putString("personId", personId).putBoolean("pairedChild", child).apply()
+    }
+
+    // Set while leave() runs, so refresh() never writes back the record leave() has just deleted.
+    @Volatile private var leaving = false
 
     fun savedName(context: Context): String? = prefs(context).getString("name", null)
     fun savedCode(context: Context): String? = prefs(context).getString("familyCode", null)
@@ -105,6 +127,8 @@ object Family {
             .putString("familyName", familyName)
             .putBoolean("sharing", true)
             .putBoolean("sharingOffByPhone", false)
+            .remove("personId")
+            .remove("pairedChild")
             .apply()
         sharingState = true
         sharingLoaded = true
@@ -151,7 +175,7 @@ object Family {
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         db.collection("families").document(code).collection("members").document(uid)
-            .set(mapOf("sharing" to on), SetOptions.merge())
+            .stampSet(mapOf("sharing" to on))
             .addOnSuccessListener { Log.d("Mogar", "sharing=$on saved") }
             .addOnFailureListener { Log.w("Mogar", "sharing=$on failed", it) }
     }
@@ -173,7 +197,7 @@ object Family {
                 family.set(
                     mapOf("name" to familyName, "createdBy" to uid, "createdAt" to FieldValue.serverTimestamp())
                 ).await()
-                family.collection("members").document(uid).set(memberFields(context, name, phone)).await()
+                family.collection("members").document(uid).stampSet(memberFields(context, name, phone), merge = false).await()
                 save(context, name, code, familyName, phone)
                 return code
             }
@@ -189,7 +213,7 @@ object Family {
         val found = family.get().await()
         if (!found.exists()) error(context.getString(R.string.no_family_with_code, code))
         family.collection("members").document(uid)
-            .set(memberFields(context, name, phone), SetOptions.merge()).await()
+            .stampSet(memberFields(context, name, phone)).await()
         save(context, name, code, found.getString("name"), phone)
     }
 
@@ -207,7 +231,7 @@ object Family {
         val uid = myId()
         val value: Any = phone ?: FieldValue.delete()
         db.collection("families").document(code).collection("members").document(uid)
-            .set(mapOf("phone" to value), SetOptions.merge()).await()
+            .stampSet(mapOf("phone" to value)).await()
         prefs(context).edit().putString("phone", phone).apply()
     }
 
@@ -216,7 +240,7 @@ object Family {
         val code = savedCode(context) ?: return
         val uid = myId()
         db.collection("families").document(code).collection("members").document(uid)
-            .set(mapOf("name" to name), SetOptions.merge()).await()
+            .stampSet(mapOf("name" to name)).await()
         prefs(context).edit().putString("name", name).apply()
     }
 
@@ -226,7 +250,7 @@ object Family {
         val uid = myId()
         val value: Any = if (bytes == null) FieldValue.delete() else Blob.fromBytes(bytes)
         db.collection("families").document(code).collection("members").document(uid)
-            .set(mapOf("photo" to value), SetOptions.merge()).await()
+            .stampSet(mapOf("photo" to value)).await()
         cachePhoto(context, bytes)
     }
 
@@ -267,25 +291,76 @@ object Family {
     // leaves, the family itself is deleted too (M's calls, 2026-09-26).
     suspend fun leave(context: Context) {
         val code = savedCode(context) ?: return
-        val uid = myId()
-        val family = db.collection("families").document(code)
-        val isCreator = family.get().await().getString("createdBy") == uid
-        val others = if (isCreator) family.collection("members").get().await().documents.filter { it.id != uid } else emptyList()
-        if (isCreator && others.isNotEmpty()) {
-            val next = others.maxBy { it.getTimestamp("updatedAt")?.toDate()?.time ?: 0L }
-            family.update("createdBy", next.id).await()
+        leaving = true
+        try {
+            val uid = myId()
+            val family = db.collection("families").document(code)
+            val isCreator = family.get().await().getString("createdBy") == uid
+            val others = if (isCreator) family.collection("members").get().await().documents.filter { it.id != uid } else emptyList()
+            if (isCreator && others.isNotEmpty()) {
+                val next = others.maxBy { it.getTimestamp("updatedAt")?.toDate()?.time ?: 0L }
+                family.update("createdBy", next.id).await()
+            }
+            family.collection("members").document(uid).delete().await()
+            // A refused delete only leaves an empty family behind; the leaving still goes through.
+            if (isCreator && others.isEmpty()) runCatching { family.delete().await() }
+            prefs(context).edit()
+                .remove("familyCode")
+                .remove("familyName")
+                .remove("personId")
+                .remove("pairedChild")
+                .putBoolean("sharing", true)
+                .putBoolean("sharingOffByPhone", false)
+                .apply()
+        } finally {
+            leaving = false
         }
-        family.collection("members").document(uid).delete().await()
-        // A refused delete only leaves an empty family behind; the leaving still goes through.
-        if (isCreator && others.isEmpty()) runCatching { family.delete().await() }
-        prefs(context).edit()
-            .remove("familyCode")
-            .remove("familyName")
-            .putBoolean("sharing", true)
-            .putBoolean("sharingOffByPhone", false)
-            .apply()
         sharingState = true
         sharingLoaded = true
+    }
+
+    // Checks this phone in (see Expiry): run by the daily job and on every app open, so a phone with
+    // sharing off, which otherwise writes nothing, still counts as installed.
+    //
+    // If the record is gone, cleared by another member as expired (a phone off for two weeks), or
+    // came back thin (a location send after the clearing recreates it with only name and position),
+    // it is written back whole from what this phone kept: name, sharing, number, picture and
+    // pairing (M's call, 2026-12-08). joinedAt marks a whole record, since every join writes it.
+    // The position is not restored: the next location send brings a current one.
+    suspend fun refresh(context: Context) {
+        val code = savedCode(context) ?: return
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val ref = db.collection("families").document(code).collection("members").document(uid)
+        // A phone whose record is gone is no longer a member, so the rules refuse it even its own
+        // record (read needs isMember). That refusal is the "gone" answer, not a failure: found on
+        // the emulator 2026-12-08, where treating it as one left a cleared record never written back.
+        val mine = try {
+            ref.get(Source.SERVER).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+            null
+        }
+        // Left, or leaving, while the read was out: writing now would bring the member back.
+        if (leaving || savedCode(context) != code) return
+        if (mine != null && mine.exists() && mine.contains("joinedAt")) {
+            cachePairing(context, mine.getString("personId"), child = mine.contains("pairedAt"))
+            ref.stampSet(emptyMap()).await()
+            return
+        }
+        val prefs = prefs(context)
+        val whole = mutableMapOf<String, Any?>(
+            "name" to (savedName(context) ?: ""),
+            "sharing" to isSharing(context),
+            "joinedAt" to FieldValue.serverTimestamp(),
+        )
+        savedPhone(context)?.let { whole["phone"] = it }
+        savedPhoto(context)?.let { whole["photo"] = Blob.fromBytes(it) }
+        prefs.getString("personId", null)?.let { personId ->
+            whole["personId"] = personId
+            if (prefs.getBoolean("pairedChild", false)) whole["pairedAt"] = FieldValue.serverTimestamp()
+        }
+        ref.stampSet(whole).await()
+        Log.i("Mogar", "member record written back whole (was ${if (mine?.exists() == true) "thin" else "gone"})")
     }
 
     // Overwrites my latest location. Nothing older is kept.
@@ -295,7 +370,7 @@ object Family {
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        db.collection("families").document(code).collection("members").document(uid).set(
+        db.collection("families").document(code).collection("members").document(uid).stampSet(
             mapOf(
                 "name" to savedName(context),
                 "lat" to location.latitude,
@@ -306,7 +381,6 @@ object Family {
                 // Only with consent (see Consent). Left out entirely otherwise; the merge below
                 // means leaving it out never overwrites, so a "no" is cleared by clearDiagnostics.
             ) + if (Consent.allowed(context)) mapOf("diag" to Diagnostics.snapshot(context)) else emptyMap(),
-            SetOptions.merge(),
         )
     }
 
@@ -316,7 +390,7 @@ object Family {
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         db.collection("families").document(code).collection("members").document(uid)
-            .update("diag", FieldValue.delete())
+            .stampUpdate(mapOf("diag" to FieldValue.delete()))
             .addOnFailureListener { Log.w("Mogar", "could not clear diagnostics", it) }
     }
 
@@ -331,6 +405,7 @@ object Family {
                 Log.d("Mogar", "family update: " + snapshot.documents.joinToString {
                     "${it.getString("name")}=${it.getBoolean("sharing")}@${it.getTimestamp("updatedAt")?.toDate()}"
                 })
+                clearExpired(snapshot.documents)
                 val members = snapshot.documents.map { doc ->
                     Member(
                         uid = doc.id,
@@ -352,6 +427,25 @@ object Family {
             }
     }
 
+    // Deletes the records of other members that have gone past Expiry.EXPIRE_DAYS (see Expiry).
+    // The rules make the real decision by the server's clock, so a phone with a wrong clock only
+    // tries too early, is refused and logs it, or leaves the clearing to someone else. Each record is
+    // tried once per run of the app, not on every snapshot.
+    private val triedClearing = mutableSetOf<String>()
+
+    private fun clearExpired(docs: List<DocumentSnapshot>) {
+        val me = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val now = System.currentTimeMillis()
+        for (doc in docs) {
+            if (doc.id == me || doc.id in triedClearing) continue
+            if (!Expiry.isExpired(doc.getTimestamp(Expiry.SEEN_AT)?.toDate()?.time, now)) continue
+            triedClearing += doc.id
+            doc.reference.delete()
+                .addOnSuccessListener { Log.i("Mogar", "cleared an expired member record (${doc.getString("name")})") }
+                .addOnFailureListener { Log.w("Mogar", "could not clear an expired member record", it) }
+        }
+    }
+
     // Generates a one-time code that links another phone to this one's person. Replaces any code
     // this phone already issued, so only one of its codes is ever live. If this phone has no
     // personId yet (it has never been paired before), mints a fresh one -- not this phone's own
@@ -360,11 +454,13 @@ object Family {
         val code = savedCode(context) ?: error(context.getString(R.string.not_in_family))
         val uid = myId()
         val memberRef = db.collection("families").document(code).collection("members").document(uid)
-        val personId = memberRef.get().await().getString("personId") ?: run {
+        val mine = memberRef.get().await()
+        val personId = mine.getString("personId") ?: run {
             val fresh = UUID.randomUUID().toString()
-            memberRef.set(mapOf("personId" to fresh), SetOptions.merge()).await()
+            memberRef.stampSet(mapOf("personId" to fresh)).await()
             fresh
         }
+        cachePairing(context, personId, child = mine.contains("pairedAt"))
         db.collection("pairs").whereEqualTo("createdByUid", uid).get().await().documents.forEach {
             runCatching { it.reference.delete().await() }
         }
@@ -409,17 +505,18 @@ object Family {
         val memberRef = db.collection("families").document(familyCode).collection("members").document(uid)
         if (myFamilyCode == null) {
             val family = db.collection("families").document(familyCode).get().await()
-            memberRef.set(mapOf(
+            memberRef.stampSet(mapOf(
                 "name" to "",
                 "sharing" to true,
                 "joinedAt" to FieldValue.serverTimestamp(),
                 "personId" to personId,
                 "pairedAt" to FieldValue.serverTimestamp(),
-            )).await()
+            ), merge = false).await()
             save(context, "", familyCode, family.getString("name"), null)
         } else {
-            memberRef.set(mapOf("personId" to personId, "pairedAt" to FieldValue.serverTimestamp()), SetOptions.merge()).await()
+            memberRef.stampSet(mapOf("personId" to personId, "pairedAt" to FieldValue.serverTimestamp())).await()
         }
+        cachePairing(context, personId, child = true)
     }
 
     // Unlinks this phone from its pairing group. A phone can only ever write its own member doc
@@ -432,9 +529,10 @@ object Family {
         val uid = myId()
         val membersCol = db.collection("families").document(code).collection("members")
         if (membersCol.document(uid).get().await().getString("personId") == null) return
-        membersCol.document(uid).update(
+        membersCol.document(uid).stampUpdate(
             mapOf("personId" to FieldValue.delete(), "pairedAt" to FieldValue.delete())
         ).await()
+        cachePairing(context, null, child = false)
     }
 }
 

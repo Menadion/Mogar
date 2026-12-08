@@ -5,7 +5,8 @@ rules_version = '2';
 //
 //   families/{code}                  anyone signed in can check a code exists (to join) or make a new one;
 //                                    its creator renames it, hands it on, or deletes it as the last to leave
-//   families/{code}/members/{uid}    only members of that family can read it; you can only write your own
+//   families/{code}/members/{uid}    only members of that family can read it; you can only write your own;
+//                                    another member may delete it 14 days after its last check-in
 //   pairs/{code}                     a one-time code linking a second phone to an existing member's
 //                                    personId; anyone signed in can check one, only its own family's
 //                                    member can create one, and it can only move from unconsumed to
@@ -23,6 +24,16 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/families/$(code)/members/$(request.auth.uid));
     }
 
+    // A member record's seenAt can only ever be the server's own time of this write, so no phone can
+    // make its record look fresher or staler than it is. A write that leaves seenAt alone (every
+    // write from an app older than 0.16.0) passes untouched.
+    function seenAtHonest() {
+      return !('seenAt' in request.resource.data)
+        || request.resource.data.seenAt == request.time
+        || (resource != null && 'seenAt' in resource.data
+            && request.resource.data.seenAt == resource.data.seenAt);
+    }
+
     match /families/{code} {
       // "get" is one family by its code. Listing every family is not allowed.
       allow get: if signedIn();
@@ -38,8 +49,18 @@ service cloud.firestore {
       match /members/{uid} {
         allow read: if signedIn() && isMember(code);
         allow create, update: if signedIn() && request.auth.uid == uid
-          && exists(/databases/$(database)/documents/families/$(code));
-        allow delete: if signedIn() && request.auth.uid == uid;
+          && exists(/databases/$(database)/documents/families/$(code))
+          && seenAtHonest();
+        // Your own record, always. Someone else's in your family only once it has expired: no
+        // write from that phone for 14 days, by the server's clock (seenAt is stamped by the server
+        // on every write from 0.16.0 on). This is how a phone that uninstalled without leaving gets
+        // cleared, since Android runs no code on uninstall. A record with no seenAt (a phone still
+        // on 0.15.3 or older) can never be deleted this way. Keep the 14 in step with
+        // Expiry.EXPIRE_DAYS in the app, which decides when to try.
+        allow delete: if signedIn() && (request.auth.uid == uid
+          || (isMember(code)
+              && 'seenAt' in resource.data
+              && resource.data.seenAt < request.time - duration.value(14, 'd')));
       }
     }
 

@@ -78,6 +78,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.lifecycleScope
+import android.util.Log
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -237,6 +239,13 @@ class MainActivity : ComponentActivity() {
         // The check that runs whether or not anyone opens Mogar again. KEEP inside, so this does
         // not restart the day's clock every time the app is opened.
         AutoUpdate.schedule(this)
+        // The daily check-in that keeps this phone's record from being cleared as quiet (see
+        // Expiry), and one now, which is also what writes the first seenAt after an update.
+        Expiry.schedule(this)
+        lifecycleScope.launch {
+            runCatching { Family.refresh(this@MainActivity) }
+                .onFailure { Log.w("Mogar", "check-in on open failed", it) }
+        }
         // Does any sharing reminder that came due while Mogar was closed, and sets the next alarm.
         SharingReminders.run(this)
         if (intent?.getBooleanExtra(AutoUpdate.INSTALL_UPDATE, false) == true) {
