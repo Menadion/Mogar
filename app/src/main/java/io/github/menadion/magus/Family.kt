@@ -40,6 +40,7 @@ data class Member(
     val joinedAtMillis: Long? = null, // when the record was made; old records have none
     val personId: String? = null, // links phones that are the same person; null if unpaired
     val pairedAtMillis: Long? = null, // when this phone was linked; null for the anchor (rank 0)
+    val sharingLabel: String? = null, // optional label from the sharing reminder that turned sharing on
 )
 
 // Everything the app knows about "my family": what's saved on this phone, and what's in Firebase.
@@ -108,6 +109,7 @@ object Family {
         return existingNames.any { normalizeName(it) == normalized }
     }
     fun savedPhone(context: Context): String? = prefs(context).getString("phone", null)
+    fun savedSharingLabel(context: Context): String? = prefs(context).getString("sharingLabel", null)
     // The sharing switch lives here and nowhere else, so every screen and the phone's own location
     // switch agree on it. Read from a composable, it makes that screen follow a change made
     // anywhere: the pill, a declined location box, or the phone's switch flipping while Mogar is
@@ -147,6 +149,7 @@ object Family {
             .putBoolean("sharingOffByPhone", false)
             .remove("personId")
             .remove("pairedChild")
+            .remove("sharingLabel")
             .apply()
         sharingState = true
         sharingLoaded = true
@@ -160,9 +163,13 @@ object Family {
     // Turns my sharing on or off, on this phone and for everyone else's map (green or grey dot).
     // Tapping the pill is a real choice either way, so it clears the "Mogar switched this off"
     // flag: an off they chose themselves is never undone when the phone's location comes back.
-    fun setSharing(context: Context, on: Boolean) {
+    fun setSharing(context: Context, on: Boolean, label: String? = null) {
+        val clean = if (on) label?.trim()?.ifBlank { null }?.take(SharingReminders.LABEL_MAX) else null
         writeSharing(context, on, offByPhone = false)
-        pushSharing(context, on)
+        prefs(context).edit().apply {
+            if (clean == null) remove("sharingLabel") else putString("sharingLabel", clean)
+        }.apply()
+        pushSharing(context, on, clean)
     }
 
     // Switches sharing off because this phone cannot report a position, and remembers that it was
@@ -175,7 +182,8 @@ object Family {
     fun pauseForPhone(context: Context, wantedOn: Boolean = false) {
         if (!isSharing(context) && !wantedOn) return
         writeSharing(context, on = false, offByPhone = true)
-        pushSharing(context, false)
+        prefs(context).edit().remove("sharingLabel").apply()
+        pushSharing(context, false, null)
         ShareService.stop(context)
     }
 
@@ -185,15 +193,15 @@ object Family {
     fun resumeAfterPhone(context: Context): Boolean {
         if (!offByPhone(context)) return false
         writeSharing(context, on = true, offByPhone = false)
-        pushSharing(context, true)
+        pushSharing(context, true, savedSharingLabel(context))
         return true
     }
 
-    private fun pushSharing(context: Context, on: Boolean) {
+    private fun pushSharing(context: Context, on: Boolean, label: String? = null) {
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         db.collection("families").document(code).collection("members").document(uid)
-            .stampSet(mapOf("sharing" to on))
+            .stampSet(mapOf("sharing" to on, "sharingLabel" to (label ?: FieldValue.delete())))
             .addOnSuccessListener { Log.d("Mogar", "sharing=$on saved") }
             .addOnFailureListener { Log.w("Mogar", "sharing=$on failed", it) }
     }
@@ -357,6 +365,7 @@ object Family {
                 .remove("familyName")
                 .remove("personId")
                 .remove("pairedChild")
+                .remove("sharingLabel")
                 .putBoolean("sharing", true)
                 .putBoolean("sharingOffByPhone", false)
                 .apply()
@@ -469,6 +478,7 @@ object Family {
                         joinedAtMillis = doc.getTimestamp("joinedAt")?.toDate()?.time,
                         personId = doc.getString("personId"),
                         pairedAtMillis = doc.getTimestamp("pairedAt")?.toDate()?.time,
+                        sharingLabel = doc.getString("sharingLabel")?.trim()?.ifBlank { null },
                     )
                 }
                 onChange(members)

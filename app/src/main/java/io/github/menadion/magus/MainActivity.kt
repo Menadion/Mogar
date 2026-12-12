@@ -207,6 +207,7 @@ class MainActivity : ComponentActivity() {
             AutoUpdate.installRequested = true
         }
         ReminderTap.take(this, intent)
+        FocusMember.take(this, intent)
     }
 
     // Back from Android's settings: the Keep running steps may have changed, and with them the gear's dot.
@@ -252,7 +253,10 @@ class MainActivity : ComponentActivity() {
             AutoUpdate.installRequested = true
         }
         // A reminder tap that started Mogar cold. Not on a recreate: that intent was already acted on.
-        if (savedInstanceState == null) ReminderTap.take(this, intent)
+        if (savedInstanceState == null) {
+            ReminderTap.take(this, intent)
+            FocusMember.take(this, intent)
+        }
         setContent {
             MogarTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -279,6 +283,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     // True between tapping the pill on and the phone answering: it decides whether that answer
     // commits sharing on, or only records that they wanted it (see onLocationSettled).
     var pillWantsOn by remember { mutableStateOf(false) }
+    var pendingLabel by remember { mutableStateOf<String?>(null) }
     var explainBackground by remember { mutableStateOf(false) }
     // Bumped to ask the map's permission-then-location-switch flow to run again (see FamilyMap).
     var locationAsk by remember { mutableIntStateOf(0) }
@@ -341,20 +346,34 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
 
     // Everyone else in the family, live. The map and the card both read this one list.
     DisposableEffect(code) {
+        FamilySharingNotifier.screenOpen = true
         val registration = Family.listen(context) { list ->
             members = list.filter { it.uid != myUid }
             me = list.find { it.uid == myUid }
             me?.let { Family.cachePhoto(context, it.photo) }
             membersLoaded = true
+            FamilySharingNotifier.onMembers(context, list)
         }
         val nameWatch = Family.listenFamily(context) { name, createdBy ->
             if (name != null) familyName = name
             familyCreator = createdBy
         }
         onDispose {
+            FamilySharingNotifier.screenOpen = false
             registration?.remove()
             nameWatch?.remove()
         }
+    }
+
+    LaunchedEffect(FocusMember.uid, membersLoaded) {
+        val target = FocusMember.uid ?: return@LaunchedEffect
+        if (!membersLoaded) return@LaunchedEffect
+        FocusMember.uid = null
+        showList = false
+        showFamilyPage = false
+        showSettings = false
+        showReminders = false
+        selectedUid = target
     }
 
     // The toggle notice fades after a moment. 3 seconds, not the 1.5 it was: the notice now also
@@ -419,11 +438,13 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     // cannot drift apart. Off is theirs to give and takes effect at once. On is a request: it cannot
     // be on unless the phone will report a position, so it asks first and the answer decides (see
     // onLocationSettled). Nothing is committed here for on.
-    fun setPill(on: Boolean) {
+    fun setPill(on: Boolean, label: String? = null) {
         if (on) {
+            pendingLabel = label?.trim()?.ifBlank { null }
             pillWantsOn = true
             locationAsk++
         } else {
+            pendingLabel = null
             Family.setSharing(context, false)
             ShareService.stop(context)
             notice = context.getString(R.string.sharing_notice_off)
@@ -435,11 +456,11 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     LaunchedEffect(ReminderTap.asked) {
         val asked = ReminderTap.asked ?: return@LaunchedEffect
         ReminderTap.asked = null
-        val on = asked == ReminderAction.ON
+        val on = asked.action == ReminderAction.ON
         if (Family.isSharing(context) == on) {
             notice = context.getString(if (on) R.string.reminder_already_on else R.string.reminder_already_off)
         } else {
-            setPill(on)
+            setPill(on, if (on) asked.label else null)
         }
     }
 
@@ -494,11 +515,13 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             // together: the pill is never on while the phone would refuse.
             onLocationSettled = { allowed ->
                 val asked = pillWantsOn
+                val label = pendingLabel
                 pillWantsOn = false
+                pendingLabel = null
                 when {
                     // They asked for it. The phone agreed, so honour it.
                     allowed && asked -> {
-                        Family.setSharing(context, true)
+                        Family.setSharing(context, true, label)
                         startSharingSteps()
                         notice = context.getString(R.string.sharing_notice_on)
                     }
@@ -660,6 +683,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     selectedUid = it
                 },
                 onLeft = {
+                    FamilySharingNotifier.clear(context)
                     showFamilyPage = false
                     onLeft()
                 },

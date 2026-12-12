@@ -34,32 +34,37 @@ enum class ReminderAction { ON, OFF }
 // The tap on a reminder, waiting for the screen to act on it. Same hand-off as
 // AutoUpdate.installRequested: the activity sets it, FamilyScreen watches it and clears it.
 object ReminderTap {
-    var asked by mutableStateOf<ReminderAction?>(null)
+    data class Asked(val action: ReminderAction, val label: String?)
+
+    var asked by mutableStateOf<Asked?>(null)
 
     // Reads the reminder out of the intent a notification tap opened Mogar with, and removes it so
     // a rotation or a second delivery of the same intent cannot act twice. No family on this phone
     // means no screen to act on it, so it is dropped rather than left to fire after a later join.
     fun take(context: Context, intent: Intent?) {
         val word = intent?.getStringExtra(SharingReminders.EXTRA_ACTION) ?: return
+        val label = intent.getStringExtra(SharingReminders.EXTRA_LABEL)?.trim()?.ifBlank { null }
         intent.removeExtra(SharingReminders.EXTRA_ACTION)
+        intent.removeExtra(SharingReminders.EXTRA_LABEL)
         if (Family.savedCode(context) == null) return
-        asked = when (word) {
+        val action = when (word) {
             "on" -> ReminderAction.ON
             "off" -> ReminderAction.OFF
             else -> null
-        }
+        } ?: return
+        asked = Asked(action, label)
     }
 }
 
-// One rule is one time, a set of days and one action, so "on" and "off" are separate rules (M's
-// pick, 2026-11-27). Days are java.time's, Monday to Sunday: Calendar counts Sunday as 1, which
-// would bite when the day chips are wired up.
+// One rule is one time, a set of days, one action, and an optional label shown on the reminder
+// and shared with the family when turned on.
 data class ReminderRule(
     val id: Int,
     val hour: Int,
     val minute: Int,
     val days: Set<DayOfWeek>,
     val action: ReminderAction,
+    val label: String = "",
 ) {
     init {
         require(hour in 0..23 && minute in 0..59) { "not a time of day: $hour:$minute" }
@@ -133,24 +138,66 @@ object SharingReminders {
         return out
     }
 
+    const val LABEL_MAX = 24
+
+    fun capLabel(previous: String, typed: String): String =
+        typed.replace("\n", "").replace("\r", "").take(maxOf(LABEL_MAX, previous.length))
+
+    fun escapeLabel(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '%' -> append("%25")
+                ';' -> append("%3B")
+                ':' -> append("%3A")
+                '\n' -> append("%0A")
+                '\r' -> {}
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun unescapeLabel(encoded: String): String = buildString(encoded.length) {
+        var i = 0
+        while (i < encoded.length) {
+            if (encoded[i] == '%' && i + 2 < encoded.length) {
+                val decoded = when (encoded.substring(i, i + 3).uppercase()) {
+                    "%25" -> '%'
+                    "%3B" -> ';'
+                    "%3A" -> ':'
+                    "%0A" -> '\n'
+                    else -> null
+                }
+                if (decoded != null) {
+                    append(decoded)
+                    i += 3
+                    continue
+                }
+            }
+            append(encoded[i])
+            i++
+        }
+    }
+
     // The saved form: one line of text in the same preferences file as every other setting, one
-    // "id:hour:minute:days:ACTION" per rule joined by ";", days as ISO numbers (1 Monday to 7
-    // Sunday) joined by ",". Hand-rolled so it can be tested on the desktop, where Android's JSON
-    // classes are stubs. decode drops an entry it cannot read rather than losing the others.
+    // "id:hour:minute:days:ACTION[:escapedLabel]" per rule joined by ";", days as ISO numbers
+    // (1 Monday to 7 Sunday) joined by ",". Blank labels keep the 5-field form.
     fun encode(rules: List<ReminderRule>): String = rules.joinToString(";") { r ->
-        "${r.id}:${r.hour}:${r.minute}:${r.days.map { it.value }.sorted().joinToString(",")}:${r.action.name}"
+        val base = "${r.id}:${r.hour}:${r.minute}:${r.days.map { it.value }.sorted().joinToString(",")}:${r.action.name}"
+        val clean = r.label.trim()
+        if (clean.isEmpty()) base else "$base:${escapeLabel(clean)}"
     }
 
     fun decode(text: String): List<ReminderRule> = text.split(";").mapNotNull { part ->
         runCatching {
             val f = part.split(":")
-            if (f.size != 5) return@runCatching null
+            if (f.size != 5 && f.size != 6) return@runCatching null
             ReminderRule(
                 id = f[0].toInt(),
                 hour = f[1].toInt(),
                 minute = f[2].toInt(),
                 days = f[3].split(",").filter { it.isNotBlank() }.map { DayOfWeek.of(it.toInt()) }.toSet(),
                 action = ReminderAction.valueOf(f[4]),
+                label = if (f.size == 6) unescapeLabel(f[5]).trim() else "",
             )
         }.getOrNull()
     }
@@ -168,8 +215,9 @@ object SharingReminders {
     private const val ID_DONE = 12
     private const val ALARM_REQUEST = 20
 
-    // Put on the notification's intent: "on" or "off". Read by MainActivity when it is tapped.
+    // Put on the notification's intent: "on" or "off", plus optional label. Read by MainActivity when tapped.
     const val EXTRA_ACTION = "sharingReminder"
+    const val EXTRA_LABEL = "sharingReminderLabel"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
@@ -220,7 +268,7 @@ object SharingReminders {
     // location service may start from a notification tap, which Android treats as him acting on
     // Mogar; the same start from a plain background call is refused. Turning off always works in
     // place. Either way a quiet notification says what happened, since no screen does.
-    fun tapInPlace(context: Context, action: ReminderAction): Boolean {
+    fun tapInPlace(context: Context, action: ReminderAction, label: String? = null): Boolean {
         if (Family.savedCode(context) == null) return true // nothing to act on, as ReminderTap.take
         val on = action == ReminderAction.ON
         if (Family.isSharing(context) == on) { // flipped by hand since the reminder was posted
@@ -233,7 +281,7 @@ object SharingReminders {
                 PackageManager.PERMISSION_GRANTED &&
                 KeepRunning.introShown(context)
             if (!ready) return false
-            Family.setSharing(context, true)
+            Family.setSharing(context, true, label)
             if (!ShareService.start(context, fromReminder = true)) {
                 Family.setSharing(context, false)
                 return false
@@ -286,15 +334,28 @@ object SharingReminders {
             NotificationChannel(CHANNEL_ID, context.getString(R.string.channel_sharing_reminders), NotificationManager.IMPORTANCE_DEFAULT),
         )
         val time = android.text.format.DateFormat.getTimeFormat(context).format(Date(atMs))
+        val cleanLabel = rule.label.trim()
         val intent = Intent(context, ReminderTapActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(EXTRA_ACTION, if (on) "on" else "off")
+            .apply { if (cleanLabel.isNotEmpty()) putExtra(EXTRA_LABEL, cleanLabel) }
+        val title = if (cleanLabel.isNotEmpty()) {
+            context.getString(R.string.reminder_title_labeled, cleanLabel, time)
+        } else {
+            context.getString(if (on) R.string.reminder_on_title else R.string.reminder_off_title, time)
+        }
+        val body = when {
+            cleanLabel.isNotEmpty() && on -> context.getString(R.string.reminder_on_body_labeled)
+            cleanLabel.isNotEmpty() -> context.getString(R.string.reminder_off_body_labeled)
+            on -> context.getString(R.string.reminder_on_body)
+            else -> context.getString(R.string.reminder_off_body)
+        }
         manager.notify(
             mine,
             NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-                .setContentTitle(context.getString(if (on) R.string.reminder_on_title else R.string.reminder_off_title, time))
-                .setContentText(context.getString(if (on) R.string.reminder_on_body else R.string.reminder_off_body))
+                .setContentTitle(title)
+                .setContentText(body)
                 .setContentIntent(PendingIntent.getActivity(context, mine, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 .setAutoCancel(true)
                 .build(),

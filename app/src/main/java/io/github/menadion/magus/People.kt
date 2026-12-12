@@ -118,7 +118,14 @@ fun profileMembers(members: List<Member>, myPersonId: String?): List<Member> {
         val stand = placed.filter { it.sharing }.maxByOrNull { it.battery ?: -1 }
             ?: placed.maxByOrNull { it.updatedAtMillis ?: -1L }
             ?: return@mapNotNull anchor
-        anchor.copy(lat = stand.lat, lng = stand.lng, battery = stand.battery, updatedAtMillis = stand.updatedAtMillis, sharing = stand.sharing)
+        anchor.copy(
+            lat = stand.lat,
+            lng = stand.lng,
+            battery = stand.battery,
+            updatedAtMillis = stand.updatedAtMillis,
+            sharing = stand.sharing,
+            sharingLabel = stand.sharingLabel,
+        )
     }
 }
 

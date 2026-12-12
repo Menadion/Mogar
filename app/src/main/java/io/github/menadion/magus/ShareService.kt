@@ -24,12 +24,10 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.google.firebase.firestore.ListenerRegistration
 
 // Every 5 minutes, even with the app closed.
 private const val SHARE_EVERY_MS = 5 * 60_000L
-
-private const val CHANNEL_ID = "sharing"
-private const val NOTIFICATION_ID = 1
 
 // The "sharing stopped, open Mogar" notice, its own channel so it can make a sound.
 private const val STOPPED_CHANNEL_ID = "stopped"
@@ -41,6 +39,7 @@ class ShareService : Service() {
     private lateinit var client: FusedLocationProviderClient
     private var listening = false
     private var locationSwitch: BroadcastReceiver? = null
+    private var familyWatch: ListenerRegistration? = null
 
     private val onLocation = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -69,7 +68,7 @@ class ShareService : Service() {
         val fromReminder = intent?.getBooleanExtra(EXTRA_FROM_REMINDER, false) == true
         try {
             ServiceCompat.startForeground(
-                this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                this, FamilySharingNotifier.NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             )
         } catch (e: SecurityException) {
             // Android let the sharer start from the background (after a restart) but won't give it
@@ -81,6 +80,12 @@ class ShareService : Service() {
             showStoppedNotice(this)
             stopSelf()
             return START_NOT_STICKY
+        }
+        FamilySharingNotifier.onServiceStarted(this)
+        if (familyWatch == null) {
+            familyWatch = Family.listen(this) { list ->
+                FamilySharingNotifier.onMembers(this, list)
+            }
         }
         // No "it's on" for a reminder tap: the notification above is the proof, and a second one
         // saying the same thing was noise (M, 2026-12-02).
@@ -99,29 +104,23 @@ class ShareService : Service() {
     }
 
     override fun onDestroy() {
+        familyWatch?.remove()
+        familyWatch = null
         isRunning = false
         client.removeLocationUpdates(onLocation)
         locationSwitch?.let { runCatching { unregisterReceiver(it) } }
         locationSwitch = null
+        FamilySharingNotifier.onServiceStopped(this)
         super.onDestroy()
     }
 
-    private fun buildNotification(): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, getString(R.string.channel_sharing), NotificationManager.IMPORTANCE_LOW)
-        )
-        val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.sharing_with, Family.familyLabel(this)))
-            .setContentIntent(openApp)
-            .setOngoing(true)
-            .build()
-    }
+    private fun buildNotification(): Notification =
+        FamilySharingNotifier.buildBarNotification(
+            this,
+            ownSharing = true,
+            sharers = FamilySharingNotifier.latestSharers,
+            ping = false,
+        )!!
 
     companion object {
         private const val EXTRA_FROM_REMINDER = "fromReminder"

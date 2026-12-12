@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Notifications
@@ -33,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -62,6 +65,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
@@ -173,13 +177,19 @@ fun RemindersScreen(onBack: () -> Unit) {
                                     ) {
                                         Icon(Icons.Default.Notifications, contentDescription = null, tint = colors.primary)
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
+                                            val title = if (rule.label.isNotBlank()) {
+                                                stringResource(
+                                                    if (rule.action == ReminderAction.ON) R.string.reminder_row_on_labeled else R.string.reminder_row_off_labeled,
+                                                    timeText(rule.hour, rule.minute),
+                                                    rule.label,
+                                                )
+                                            } else {
                                                 stringResource(
                                                     if (rule.action == ReminderAction.ON) R.string.reminder_row_on else R.string.reminder_row_off,
                                                     timeText(rule.hour, rule.minute),
-                                                ),
-                                                style = MaterialTheme.typography.titleSmall,
-                                            )
+                                                )
+                                            }
+                                            Text(title, style = MaterialTheme.typography.titleSmall)
                                             Text(daysText(rule.days), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                                         }
                                     }
@@ -230,6 +240,7 @@ private fun ReminderEditor(
     val time = rememberTimePickerState(start.hour, start.minute, DateFormat.is24HourFormat(context))
     var days by rememberSaveable(stateSaver = daysSaver) { mutableStateOf(start.days) }
     var action by rememberSaveable { mutableStateOf(start.action) }
+    var label by rememberSaveable { mutableStateOf(start.label) }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -240,15 +251,25 @@ private fun ReminderEditor(
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     listOf(ReminderAction.ON to R.string.reminders_action_on, ReminderAction.OFF to R.string.reminders_action_off)
-                        .forEachIndexed { index, (value, label) ->
+                        .forEachIndexed { index, (value, labelRes) ->
                             SegmentedButton(
                                 selected = action == value,
                                 onClick = { action = value },
                                 modifier = Modifier.heightIn(min = 48.dp),
                                 shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                            ) { Text(stringResource(label)) }
+                            ) { Text(stringResource(labelRes)) }
                         }
                 }
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = SharingReminders.capLabel(label, it) },
+                    label = { Text(stringResource(R.string.reminder_label)) },
+                    supportingText = { Text(stringResource(R.string.reminder_label_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(state = time) }
                 // One row of seven round letters, filled when picked (M's pick, 2026-12-02): the chips
                 // before this wrapped onto a second line and grew a tick when picked, so the row
@@ -304,7 +325,7 @@ private fun ReminderEditor(
         confirmButton = {
             TextButton(
                 enabled = days.isNotEmpty(),
-                onClick = { onSave(ReminderRule(start.id, time.hour, time.minute, days, action)) },
+                onClick = { onSave(ReminderRule(start.id, time.hour, time.minute, days, action, label.trim())) },
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {

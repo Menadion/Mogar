@@ -3,6 +3,7 @@ package io.github.menadion.magus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.DayOfWeek
 import java.time.DayOfWeek.FRIDAY
@@ -178,5 +179,30 @@ class SharingRemindersTest {
     @Test fun aNonexistentTimeOfDayIsRejected() {
         assertThrows(IllegalArgumentException::class.java) { ReminderRule(1, 24, 0, every, ReminderAction.ON) }
         assertThrows(IllegalArgumentException::class.java) { ReminderRule(1, 10, 60, every, ReminderAction.ON) }
+    }
+
+    @Test fun labeledRulesEncodeDecodeAndEscapeSpecialChars() {
+        val rules = listOf(
+            ReminderRule(1, 7, 30, setOf(MONDAY, TUESDAY), ReminderAction.ON, "School"),
+            ReminderRule(2, 18, 0, setOf(FRIDAY), ReminderAction.OFF, "Work: 50%; Home"),
+            ReminderRule(3, 21, 0, every, ReminderAction.OFF, ""),
+        )
+        val encoded = SharingReminders.encode(rules)
+        assertTrue(encoded.endsWith(";3:21:0:1,2,3,4,5,6,7:OFF"))
+        assertEquals(rules, SharingReminders.decode(encoded))
+    }
+
+    @Test fun legacyFiveFieldRulesStillDecodeWithEmptyLabel() {
+        val decoded = SharingReminders.decode("1:10:0:2,5:ON")
+        assertEquals(listOf(ReminderRule(1, 10, 0, setOf(TUESDAY, FRIDAY), ReminderAction.ON, "")), decoded)
+    }
+
+    @Test fun labelCapLimitsGrowthTo24CharsWhileAllowingShortening() {
+        val exact = "Morning school commute!!" // 24 chars
+        assertEquals(24, exact.length)
+        assertEquals(exact, SharingReminders.capLabel("", exact + "extra"))
+        val longer = "Pre-existing very long reminder label"
+        assertEquals(longer.dropLast(1), SharingReminders.capLabel(longer, longer.dropLast(1)))
+        assertEquals(longer, SharingReminders.capLabel(longer, longer + "x"))
     }
 }
