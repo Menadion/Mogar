@@ -527,8 +527,8 @@ private fun NameDialog(
             Column {
                 OutlinedTextField(
                     value = value,
-                    // This box also renames a person; only the family's name has a cap.
-                    onValueChange = { value = if (familyWord != null) Family.capFamilyName(value, it) else it },
+                    // Both family and member names cap at 16 characters when growing.
+                    onValueChange = { value = if (familyWord != null) Family.capFamilyName(value, it) else Family.capMemberName(value, it) },
                     label = { Text(title) },
                     singleLine = true,
                     prefix = if (wordFirst) familyWord?.let { { Text("$it ") } } else null,

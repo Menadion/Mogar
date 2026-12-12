@@ -133,7 +133,7 @@ fun SetupScreen(onDone: () -> Unit) {
 
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { name = Family.capMemberName(name, it) },
                 label = { Text(stringResource(R.string.your_name)) },
                 supportingText = { Text(stringResource(R.string.shown_above_dot)) },
                 singleLine = true,

@@ -248,6 +248,7 @@
     <!-- Errors from Family and Photos -->
     <string name="no_free_code">Couldn\'t find a free family code. Try again.</string>
     <string name="no_family_with_code">No family with the code %1$s.</string>
+    <string name="name_already_taken">That name is already taken.</string>
     <string name="cant_read_picture">Couldn\'t read that picture.</string>
 
     <!-- Pairing a second phone to the same person -->

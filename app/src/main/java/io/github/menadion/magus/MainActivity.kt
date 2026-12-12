@@ -967,6 +967,9 @@ fun FamilyMap(
     )
 
     val meGrouped = groups.any { g -> FirebaseAuth.getInstance().currentUser?.uid in g }
+    val meSelected = FirebaseAuth.getInstance().currentUser?.uid?.let { it == selectedUid } ?: (selectedUid == "me")
+    val currentMeGrouped by rememberUpdatedState(meGrouped)
+    val currentMeSelected by rememberUpdatedState(meSelected)
 
     val mapView = remember {
         MapView(context).apply {
@@ -1008,7 +1011,7 @@ fun FamilyMap(
                     val at = m.projection.toScreenLocation(point)
                     val hit = m.queryRenderedFeatures(
                         RectF(at.x - reach, at.y - reach, at.x + reach, at.y + reach),
-                        "family-dots",
+                        "me-dot", "family-dots",
                     ).firstOrNull()
                     val crowd = hit?.getStringProperty("group")
                     if (crowd != null) {
@@ -1047,16 +1050,18 @@ fun FamilyMap(
     DisposableEffect(map, style, hasLocation) {
         val m = map
         val s = style
-        val stop = if (m != null && s != null && hasLocation) showMyLocation(context, m, s, hidden = { meGrouped }) { myLocation = it } else null
+        val stop = if (m != null && s != null && hasLocation) {
+            showMyLocation(context, m, s, hidden = { currentMeGrouped }, selected = { currentMeSelected }) { myLocation = it }
+        } else null
         onDispose { stop?.invoke() }
     }
 
     // My own dot follows my sharing switch: blue, or grey while paused.
-    LaunchedEffect(map, style, hasLocation, sharing, Photos.key(me?.photo), meGrouped) {
+    LaunchedEffect(map, style, hasLocation, sharing, Photos.key(me?.photo), meGrouped, meSelected, myLocation) {
         val s = style ?: return@LaunchedEffect
         val component = map?.locationComponent ?: return@LaunchedEffect
         if (!component.isLocationComponentActivated) return@LaunchedEffect
-        component.lastKnownLocation?.let { drawMe(context, s, it, sharing, meGrouped) }
+        (component.lastKnownLocation ?: myLocation)?.let { drawMe(context, s, it, sharing, meGrouped, meSelected) }
     }
 
     // Redraw the family whenever the list changes, and on each 30-second recheck.
@@ -1319,7 +1324,7 @@ private fun checkLocationIsOn(
 // Turns on the blue dot and sends my location at most once a minute while the app is open.
 // Returns a function that stops listening for locations.
 @SuppressLint("MissingPermission") // only called after the permission check above
-private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hidden: () -> Boolean, onLocation: (Location) -> Unit): () -> Unit {
+private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hidden: () -> Boolean, selected: () -> Boolean, onLocation: (Location) -> Unit): () -> Unit {
     val component = map.locationComponent
     component.activateLocationComponent(
         LocationComponentActivationOptions.builder(context, style)
@@ -1332,7 +1337,7 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
     var lastSent = 0L
     fun maybeSend(location: Location) {
         onLocation(location)
-        drawMe(context, style, location, Family.isSharing(context), hidden())
+        drawMe(context, style, location, Family.isSharing(context), hidden(), selected())
         val now = SystemClock.elapsedRealtime()
         if (lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
             lastSent = now
@@ -1407,16 +1412,17 @@ private fun markerImage(
 
 // My dot: primary while sharing, grey while paused, with a "You" tag above it.
 // hidden: I am standing in a group, so the group's dot draws me and this one must not.
-private fun drawMe(context: Context, style: Style, location: Location, sharing: Boolean, hidden: Boolean) {
+private fun drawMe(context: Context, style: Style, location: Location, sharing: Boolean, hidden: Boolean, selected: Boolean = false) {
     if (hidden) {
         style.getSourceAs<GeoJsonSource>(ME_SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
         return
     }
     val state = if (sharing) Markers.State.YOU else Markers.State.PAUSED
     val me = Feature.fromGeometry(Point.fromLngLat(location.longitude, location.latitude)).apply {
+        addStringProperty("uid", FirebaseAuth.getInstance().currentUser?.uid ?: "me")
         addStringProperty(
             "icon",
-            markerImage(context, style, state, context.getString(R.string.you), selected = false, you = true, photo = Family.savedPhoto(context)),
+            markerImage(context, style, state, context.getString(R.string.you), selected = selected, you = true, photo = Family.savedPhoto(context)),
         )
     }
     style.getSourceAs<GeoJsonSource>(ME_SOURCE)?.setGeoJson(me)

@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import java.util.Locale
 import java.util.UUID
 
 // One family member as the map sees them.
@@ -89,6 +90,23 @@ object Family {
     // shortened by deleting but never grown, and is never cut behind the user's back.
     fun capFamilyName(previous: String, typed: String): String =
         typed.take(maxOf(FAMILY_NAME_MAX, previous.length))
+
+    const val MEMBER_NAME_MAX = 16
+
+    // Same cap rule as family names: typing/pasting cannot grow past 16, while an existing longer
+    // name can still be shortened by deleting.
+    fun capMemberName(previous: String, typed: String): String =
+        typed.take(maxOf(MEMBER_NAME_MAX, previous.length))
+
+    fun normalizeName(name: String): String =
+        name.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+    fun isNameTaken(candidate: String, existingNames: Collection<String>, reserved: String = "You"): Boolean {
+        val normalized = normalizeName(candidate)
+        if (normalized.isEmpty()) return false
+        if (normalized == normalizeName(reserved)) return true
+        return existingNames.any { normalizeName(it) == normalized }
+    }
     fun savedPhone(context: Context): String? = prefs(context).getString("phone", null)
     // The sharing switch lives here and nowhere else, so every screen and the phone's own location
     // switch agree on it. Read from a composable, it makes that screen follow a change made
@@ -189,6 +207,9 @@ object Family {
 
     // Makes a new family with a fresh code, adds me to it, and returns the code.
     suspend fun create(context: Context, name: String, familyName: String, phone: String? = null): String {
+        if (isNameTaken(name, emptyList(), context.getString(R.string.you))) {
+            error(context.getString(R.string.name_already_taken))
+        }
         val uid = myId()
         repeat(5) {
             val code = (1..6).map { CODE_LETTERS.random() }.joinToString("")
@@ -207,13 +228,28 @@ object Family {
 
     // Joins an existing family. Fails if nobody has made a family with that code.
     suspend fun join(context: Context, name: String, typedCode: String, phone: String? = null) {
+        val reserved = context.getString(R.string.you)
+        if (isNameTaken(name, emptyList(), reserved)) {
+            error(context.getString(R.string.name_already_taken))
+        }
         val code = typedCode.trim().uppercase()
         val uid = myId()
         val family = db.collection("families").document(code)
         val found = family.get().await()
         if (!found.exists()) error(context.getString(R.string.no_family_with_code, code))
-        family.collection("members").document(uid)
-            .stampSet(memberFields(context, name, phone)).await()
+        val memberRef = family.collection("members").document(uid)
+        memberRef.stampSet(memberFields(context, name, phone)).await()
+        val docs = try {
+            family.collection("members").get(Source.SERVER).await().documents
+        } catch (e: Exception) {
+            runCatching { memberRef.delete().await() }
+            throw e
+        }
+        val otherNames = docs.filter { it.id != uid }.mapNotNull { it.getString("name") }
+        if (isNameTaken(name, otherNames, reserved)) {
+            runCatching { memberRef.delete().await() }
+            error(context.getString(R.string.name_already_taken))
+        }
         save(context, name, code, found.getString("name"), phone)
     }
 
@@ -237,10 +273,22 @@ object Family {
 
     // Changes my name, on this phone and for everyone else's map.
     suspend fun rename(context: Context, name: String) {
+        val reserved = context.getString(R.string.you)
+        if (isNameTaken(name, emptyList(), reserved)) {
+            error(context.getString(R.string.name_already_taken))
+        }
         val code = savedCode(context) ?: return
         val uid = myId()
-        db.collection("families").document(code).collection("members").document(uid)
-            .stampSet(mapOf("name" to name)).await()
+        val membersCol = db.collection("families").document(code).collection("members")
+        val docs = membersCol.get(Source.SERVER).await().documents
+        val myPersonId = docs.firstOrNull { it.id == uid }?.getString("personId")
+        val otherNames = docs
+            .filter { it.id != uid && (myPersonId == null || it.getString("personId") != myPersonId) }
+            .mapNotNull { it.getString("name") }
+        if (isNameTaken(name, otherNames, reserved)) {
+            error(context.getString(R.string.name_already_taken))
+        }
+        membersCol.document(uid).stampSet(mapOf("name" to name)).await()
         prefs(context).edit().putString("name", name).apply()
     }
 
