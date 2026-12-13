@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,14 +17,28 @@ import java.util.Locale
 
 data class ActiveSharer(val uid: String, val name: String, val label: String?)
 
-// Other family members currently sharing their location, folded per profile so paired phones count
-// once and carry the active phone's sharingLabel.
-fun activeSharers(allMembers: List<Member>, myUid: String?, myPersonId: String?): List<ActiveSharer> {
+// Other family members currently sharing their location (same 15-minute live rule as the green
+// map dot), folded per profile so paired phones count once and carry the active phone's label.
+fun activeSharers(
+    allMembers: List<Member>,
+    myUid: String?,
+    myPersonId: String?,
+    now: Long = System.currentTimeMillis(),
+): List<ActiveSharer> {
+    val others = if (myUid == null) allMembers else allMembers.filter { it.uid != myUid }
+    return profileMembers(others, myPersonId)
+        .filter { it.dotState(now) == "active" }
+        .sortedBy { it.name.lowercase(Locale.ROOT) }
+        .map { ActiveSharer(it.uid, it.name, it.sharingLabel?.trim()?.ifBlank { null }) }
+}
+
+// Other family profiles whose sharing switch is currently on (active, waiting, or quiet).
+fun switchOnProfileUids(allMembers: List<Member>, myUid: String?, myPersonId: String?): Set<String> {
     val others = if (myUid == null) allMembers else allMembers.filter { it.uid != myUid }
     return profileMembers(others, myPersonId)
         .filter { it.sharing }
-        .sortedBy { it.name.lowercase(Locale.ROOT) }
-        .map { ActiveSharer(it.uid, it.name, it.sharingLabel?.trim()?.ifBlank { null }) }
+        .map { it.uid }
+        .toSet()
 }
 
 fun formatSharers(sharers: List<ActiveSharer>): String =
@@ -30,26 +46,34 @@ fun formatSharers(sharers: List<ActiveSharer>): String =
 
 fun focusUidFor(sharers: List<ActiveSharer>): String? = sharers.singleOrNull()?.uid
 
-// Tracks which family UIDs are currently sharing so only genuinely new arrivals ping.
+// Tracks which family profiles have their sharing switch on so only a genuine off->on transition
+// pings, and only once a fresh position puts them in the live bar (not when a quiet phone resumes).
 // The first snapshot after process start seeds the set without pinging.
 class SharerTracker {
     private var seeded = false
-    private var lastUids = emptySet<String>()
+    private var lastSwitchOn = emptySet<String>()
+    private var pendingPing = emptySet<String>()
 
-    fun update(uids: Set<String>): Boolean {
+    fun update(switchOnUids: Set<String>, activeUids: Set<String>): Boolean {
         if (!seeded) {
             seeded = true
-            lastUids = uids
+            lastSwitchOn = switchOnUids
+            pendingPing = emptySet()
             return false
         }
-        val newlySharing = (uids - lastUids).isNotEmpty()
-        lastUids = uids
-        return newlySharing
+        val newlySwitchedOn = switchOnUids - lastSwitchOn
+        pendingPing = (pendingPing + newlySwitchedOn) intersect switchOnUids
+        lastSwitchOn = switchOnUids
+
+        val readyToPing = pendingPing intersect activeUids
+        pendingPing = pendingPing - readyToPing
+        return readyToPing.isNotEmpty()
     }
 
     fun reset() {
         seeded = false
-        lastUids = emptySet()
+        lastSwitchOn = emptySet()
+        pendingPing = emptySet()
     }
 }
 
@@ -72,14 +96,42 @@ object FamilySharingNotifier {
     const val NOTIFICATION_ID = 1
     const val CHANNEL_SILENT = "sharing"
     const val CHANNEL_ALERT = "family-sharing"
+    private const val RECHECK_INTERVAL_MS = 60_000L
 
     @Volatile var latestSharers: List<ActiveSharer> = emptyList()
-    @Volatile var screenOpen: Boolean = false
+    @Volatile private var screenOpen: Boolean = false
 
     private val tracker = SharerTracker()
+    private val recheckHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var recheckScheduled = false
+    private var appContext: Context? = null
+    private var latestMembers: List<Member> = emptyList()
     private var lastRenderedSharers: List<ActiveSharer>? = null
     private var lastRenderedOwnSharing: Boolean? = null
     private var hasShownSwipeable = false
+
+    private val recheckTick = Runnable {
+        recheckScheduled = false
+        val ctx = appContext ?: return@Runnable
+        if (!screenOpen && !ShareService.isRunning) return@Runnable
+        onMembers(ctx, latestMembers)
+    }
+
+    private fun syncRecheck() {
+        val needed = latestSharers.isNotEmpty() && (screenOpen || ShareService.isRunning)
+        if (needed && !recheckScheduled) {
+            recheckScheduled = true
+            recheckHandler.postDelayed(recheckTick, RECHECK_INTERVAL_MS)
+        } else if (!needed && recheckScheduled) {
+            recheckHandler.removeCallbacks(recheckTick)
+            recheckScheduled = false
+        }
+    }
+
+    fun setScreenOpen(open: Boolean) {
+        screenOpen = open
+        syncRecheck()
+    }
 
     fun buildBarNotification(
         context: Context,
@@ -136,12 +188,16 @@ object FamilySharingNotifier {
     }
 
     fun onMembers(context: Context, allMembers: List<Member>) {
+        appContext = context.applicationContext
+        latestMembers = allMembers
         val myUid = FirebaseAuth.getInstance().currentUser?.uid
         val myPersonId = allMembers.firstOrNull { it.uid == myUid }?.personId
-        val sharers = activeSharers(allMembers, myUid, myPersonId)
+        val now = System.currentTimeMillis()
+        val sharers = activeSharers(allMembers, myUid, myPersonId, now)
+        val switchOnUids = switchOnProfileUids(allMembers, myUid, myPersonId)
         latestSharers = sharers
 
-        val ping = tracker.update(sharers.map { it.uid }.toSet())
+        val ping = tracker.update(switchOnUids, sharers.map { it.uid }.toSet())
         val ownSharing = ShareService.isRunning
         val manager = context.getSystemService(NotificationManager::class.java)
 
@@ -150,36 +206,48 @@ object FamilySharingNotifier {
             lastRenderedSharers = emptyList()
             lastRenderedOwnSharing = false
             hasShownSwipeable = false
+            syncRecheck()
             return
         }
 
         if (ownSharing) {
             if (ping || sharers != lastRenderedSharers || lastRenderedOwnSharing != true) {
-                val notification = buildBarNotification(context, ownSharing = true, sharers = sharers, ping = ping) ?: return
-                manager.notify(NOTIFICATION_ID, notification)
-                lastRenderedSharers = sharers
-                lastRenderedOwnSharing = true
-                hasShownSwipeable = false
+                val notification = buildBarNotification(context, ownSharing = true, sharers = sharers, ping = ping)
+                if (notification != null) {
+                    manager.notify(NOTIFICATION_ID, notification)
+                    lastRenderedSharers = sharers
+                    lastRenderedOwnSharing = true
+                    hasShownSwipeable = false
+                }
             }
+            syncRecheck()
             return
         }
 
-        if (!manager.areNotificationsEnabled()) return
+        if (!manager.areNotificationsEnabled()) {
+            syncRecheck()
+            return
+        }
         val currentlyPosted = manager.activeNotifications.any { it.id == NOTIFICATION_ID }
         val shouldPost = ping || !hasShownSwipeable || (currentlyPosted && sharers != lastRenderedSharers)
         if (shouldPost) {
-            val notification = buildBarNotification(context, ownSharing = false, sharers = sharers, ping = ping) ?: return
-            manager.notify(NOTIFICATION_ID, notification)
-            lastRenderedSharers = sharers
-            lastRenderedOwnSharing = false
-            hasShownSwipeable = true
+            val notification = buildBarNotification(context, ownSharing = false, sharers = sharers, ping = ping)
+            if (notification != null) {
+                manager.notify(NOTIFICATION_ID, notification)
+                lastRenderedSharers = sharers
+                lastRenderedOwnSharing = false
+                hasShownSwipeable = true
+            }
         }
+        syncRecheck()
     }
 
     fun onServiceStarted(context: Context) {
+        appContext = context.applicationContext
         lastRenderedOwnSharing = true
         lastRenderedSharers = latestSharers
         hasShownSwipeable = false
+        syncRecheck()
     }
 
     fun onServiceStopped(context: Context) {
@@ -188,16 +256,24 @@ object FamilySharingNotifier {
         if (screenOpen && Family.savedCode(context) != null && sharers.isNotEmpty()) {
             val manager = context.getSystemService(NotificationManager::class.java)
             if (manager.areNotificationsEnabled()) {
-                val notification = buildBarNotification(context, ownSharing = false, sharers = sharers, ping = false) ?: return
-                manager.notify(NOTIFICATION_ID, notification)
-                lastRenderedSharers = sharers
-                hasShownSwipeable = true
+                val notification = buildBarNotification(context, ownSharing = false, sharers = sharers, ping = false)
+                if (notification != null) {
+                    manager.notify(NOTIFICATION_ID, notification)
+                    lastRenderedSharers = sharers
+                    hasShownSwipeable = true
+                }
             }
         }
+        syncRecheck()
     }
 
     fun clear(context: Context) {
+        if (recheckScheduled) {
+            recheckHandler.removeCallbacks(recheckTick)
+            recheckScheduled = false
+        }
         tracker.reset()
+        latestMembers = emptyList()
         latestSharers = emptyList()
         lastRenderedSharers = null
         lastRenderedOwnSharing = null

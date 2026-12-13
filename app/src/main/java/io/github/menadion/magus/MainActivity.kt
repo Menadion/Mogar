@@ -346,7 +346,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
 
     // Everyone else in the family, live. The map and the card both read this one list.
     DisposableEffect(code) {
-        FamilySharingNotifier.screenOpen = true
+        FamilySharingNotifier.setScreenOpen(true)
         val registration = Family.listen(context) { list ->
             members = list.filter { it.uid != myUid }
             me = list.find { it.uid == myUid }
@@ -359,7 +359,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             familyCreator = createdBy
         }
         onDispose {
-            FamilySharingNotifier.screenOpen = false
+            FamilySharingNotifier.setScreenOpen(false)
             registration?.remove()
             nameWatch?.remove()
         }
