@@ -142,10 +142,6 @@ object Rain {
     // phone left open on the map. It was 8 minutes, polling for a change that did not matter.
     const val RECHECK_MS = 60L * 60 * 1000
 
-    // The dim over the map while weather loads gives up after this long (M, 2026-11-23, down from
-    // the 15 s first floated: on a slow link it is the map the family is looking at that is dimmed).
-    const val LOAD_CAP_MS = 10_000L
-
     // Himawari-9's view of the Earth, measured 2026-11-23 by asking GIBS for tiles along the equator
     // and comparing sizes: a tile with picture is 17 KB or more, one with nothing is 334 or 1189 bytes.
     // Real picture runs from about 60E eastward across the date line to about 140W; 0 to 56E and
@@ -163,6 +159,10 @@ object Rain {
 
     var on by mutableStateOf(false)
         private set
+
+    // True while the newest frames are being looked up, the first part of every load: the loading
+    // bar shows for it as well as for the tiles that follow (WeatherTraffic).
+    var lookingUp by mutableStateOf(false)
 
     fun load(context: Context) {
         on = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE).getBoolean(KEY, false)

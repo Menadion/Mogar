@@ -11,6 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -102,20 +105,35 @@ fun MapLoadingOverlay(state: MapLoadState, modifier: Modifier = Modifier) {
     }
 }
 
-// The dim over the map while the weather loads (M, 2026-11-23). Dim only: nothing here takes a touch,
-// so the map still pans and people can still be tapped, and the weather button sits in the top card
-// above this, so tapping it again cancels the load. Same ripple as the map's first load, in white.
+// The weather's loading bar (M, 2026-12-15), a thin line under the top card in place of the old dim,
+// so the map stays bright while it fills in. It moves rather than fills: how many tiles a load needs
+// is never known, so a filling bar would jump backwards. Nothing here takes a touch. With reduced
+// motion on it stands still, a plain line.
 @Composable
-fun WeatherScrim(loading: Boolean, modifier: Modifier = Modifier) {
-    if (!loading) return
-    Column(
-        modifier = modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+fun WeatherBar(loading: Boolean, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.animation.AnimatedVisibility(
+        visible = loading,
+        enter = androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.fadeOut(),
+        modifier = modifier,
     ) {
-        if (reduceMotion()) StillMark(Color.White, crossed = false) else Ripple(Color.White)
+        val line = Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+        if (reduceMotion()) androidx.compose.foundation.layout.Box(line.background(colors.primary))
+        else androidx.compose.material3.LinearProgressIndicator(
+            modifier = line,
+            color = colors.primary,
+            trackColor = colors.surfaceContainerLowest,
+        )
     }
 }
+
+// How long the bar waits, with nothing downloading, before it goes: a pan asks for tiles in bursts,
+// and this keeps one bar up across them instead of a flicker.
+const val WEATHER_BAR_LINGER_MS = 400L
 
 // The logo in motion: the pebble sits still and its ripple spreads, which is the mark's own
 // picture and also what the app is doing, looking for where everyone is. Three strokes scaled on

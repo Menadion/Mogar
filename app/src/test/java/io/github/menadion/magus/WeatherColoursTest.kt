@@ -65,6 +65,33 @@ class WeatherColoursTest {
         assertEquals(0x0F6016, WeatherColours.rainColour(0xFFC4E5B1.toInt()))
     }
 
+    @Test fun aLoadWhereEveryTileFailsWarnsOnceUntilOneGetsThrough() {
+        val t = WeatherTraffic
+        fun load(vararg outcomes: WeatherTraffic.Outcome) {
+            outcomes.forEach { t.started() }
+            outcomes.forEach { t.finished(it) }
+        }
+        load(WeatherTraffic.Outcome.ANSWERED) // a clean start, whatever ran before
+        val before = t.allFailed.value
+        load(WeatherTraffic.Outcome.FAILED, WeatherTraffic.Outcome.FAILED)
+        assertEquals(before + 1, t.allFailed.value)
+        assertEquals(0, t.inFlight.value)
+        load(WeatherTraffic.Outcome.FAILED) // still offline: no second message
+        assertEquals(before + 1, t.allFailed.value)
+        load(WeatherTraffic.Outcome.ANSWERED, WeatherTraffic.Outcome.FAILED) // one got through
+        load(WeatherTraffic.Outcome.FAILED)
+        assertEquals(before + 2, t.allFailed.value)
+    }
+
+    @Test fun cancelledTilesAreNotFailures() {
+        val t = WeatherTraffic
+        t.started(); t.finished(WeatherTraffic.Outcome.ANSWERED)
+        val before = t.allFailed.value
+        t.started(); t.started()
+        t.finished(WeatherTraffic.Outcome.CANCELLED); t.finished(WeatherTraffic.Outcome.CANCELLED)
+        assertEquals(before, t.allFailed.value)
+    }
+
     @Test fun aTilesBoxGivesItsAddress() {
         // Edges in metres worked out separately (Python, from the tile numbers).
         // Tripoli (13.2E, 32.9N) sits in 6/34/25: 11.25E to 16.875E, 31.95N to 36.6N.

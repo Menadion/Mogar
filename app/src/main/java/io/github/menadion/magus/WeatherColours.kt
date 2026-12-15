@@ -40,7 +40,7 @@ object WeatherColours {
         installed = true
         val client = OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply { maxRequestsPerHost = MAX_REQUESTS_PER_HOST })
-            .addInterceptor { chain -> recolour(chain) }
+            .addInterceptor { chain -> WeatherTraffic.count(chain) { recolour(chain) } }
             .build()
         HttpRequestUtil.setOkHttpClient(client)
     }

@@ -77,6 +77,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import android.util.Log
@@ -391,6 +392,28 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         }
     }
 
+    // The weather's loading bar: up while the frames are looked up or any weather tile is coming
+    // down (WeatherTraffic), and gone WEATHER_BAR_LINGER_MS after the last one.
+    val weatherTiles by WeatherTraffic.inFlight.collectAsState()
+    val weatherBusy = Rain.on && (Rain.lookingUp || weatherTiles > 0)
+    var weatherBar by remember { mutableStateOf(false) }
+    LaunchedEffect(weatherBusy) {
+        if (weatherBusy) weatherBar = true
+        else {
+            delay(WEATHER_BAR_LINGER_MS)
+            weatherBar = false
+        }
+    }
+    // Every weather tile of a load failed: "Couldn't load the weather", once until one gets through.
+    val weatherFailures by WeatherTraffic.allFailed.collectAsState()
+    var weatherFailuresSeen by remember { mutableIntStateOf(WeatherTraffic.allFailed.value) }
+    LaunchedEffect(weatherFailures) {
+        if (weatherFailures != weatherFailuresSeen) {
+            weatherFailuresSeen = weatherFailures
+            if (Rain.on) notice = context.getString(R.string.weather_failed)
+        }
+    }
+
     // Once a day, asks GitHub whether a newer Mogar exists (the red dot on the gear).
     LaunchedEffect(Unit) { Updates.checkDaily(context) }
 
@@ -673,6 +696,15 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             }
         }
 
+        // Just under the top card, inset from its edges.
+        WeatherBar(
+            loading = weatherBar,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { topHeight.toDp() } + 6.dp)
+                .padding(horizontal = 24.dp),
+        )
+
         SharingNotice(text = notice, modifier = Modifier.align(Alignment.Center))
 
         if (showFamilyPage) {
@@ -924,22 +956,19 @@ fun FamilyMap(
     // nobody watches a weather picture update, so no short polling). A failed fetch leaves whatever
     // frame is already up and waits for the next foreground or the hourly timer.
     //
-    // Three things belong to the FIRST attempt after switching on, and to no later one (M, 2026-11-23):
-    // the dim over the map while it loads, the message when it could not, and the message when the
-    // map is looking somewhere no weather picture reaches. A return to the app or a recheck is silent.
-    // The dim ends when the map reports a frame with the weather's tiles on it, or after ten seconds,
-    // whichever comes first; a slow link past that just gets the picture later, unannounced.
+    // Two things belong to the FIRST attempt after switching on, and to no later one (M, 2026-11-23):
+    // the message when it could not, and the message when the map is looking somewhere no weather
+    // picture reaches. A return to the app or a recheck is silent. The loading bar is not one of
+    // them: it shows for every load, through Rain.lookingUp and then the tiles (WeatherBar).
     //
     // The whole loop sits inside repeatOnLifecycle, so a backgrounded Mogar stops asking RainViewer
     // and takes one fresh frame on coming back. Before this it polled for as long as the process lived.
-    var weatherLoading by remember { mutableStateOf(false) }
-    var renderedFully by remember { mutableIntStateOf(0) } // goes up on every fully drawn frame
     val currentOnNotice by rememberUpdatedState(onNotice)
     LaunchedEffect(style, Rain.on) {
         val s = style ?: return@LaunchedEffect
         if (!Rain.on) {
             removeRain(s)
-            weatherLoading = false
+            Rain.lookingUp = false
             return@LaunchedEffect
         }
         var firstAttempt = true
@@ -949,27 +978,20 @@ fun FamilyMap(
                 while (true) {
                     val loud = firstAttempt
                     firstAttempt = false
-                    val cap = if (loud) {
-                        weatherLoading = true
-                        launch { delay(Rain.LOAD_CAP_MS); weatherLoading = false }
-                    } else null
-
+                    Rain.lookingUp = true
                     val tiles = withContext(Dispatchers.IO) { runCatching { Rain.latest(context) }.getOrNull() }
+                    Rain.lookingUp = false
                     when {
                         tiles == null -> if (loud) currentOnNotice(context.getString(R.string.weather_failed))
                         // A new satellite frame is a new URL, so the whole picture is rebuilt: the old
                         // frame's tiles go with the old source and no seam is left between frames.
                         // Either satellite moving on counts, Himawari's or Meteosat's.
                         s.getLayer(RAIN_LAYER) == null || (tiles.satellite to tiles.meteosat) != shownSatellite -> {
-                            val seen = renderedFully
                             showRain(s, tiles)
                             shownSatellite = tiles.satellite to tiles.meteosat
-                            if (loud) withTimeoutOrNull(Rain.LOAD_CAP_MS) { snapshotFlow { renderedFully }.first { it != seen } }
                         }
                         else -> swapRadar(s, tiles)
                     }
-                    cap?.cancel()
-                    weatherLoading = false
                     if (loud && tiles != null) {
                         val lng = map?.cameraPosition?.target?.longitude
                         if (lng != null && !Rain.satelliteCovers(lng, tiles.meteosat != null)) currentOnNotice(context.getString(R.string.weather_no_coverage))
@@ -977,7 +999,7 @@ fun FamilyMap(
                     delay(Rain.RECHECK_MS)
                 }
             } finally {
-                weatherLoading = false
+                Rain.lookingUp = false
             }
         }
     }
@@ -1009,7 +1031,6 @@ fun FamilyMap(
             addOnDidFinishRenderingMapListener { fully ->
                 if (fully) {
                     mapRendered = true
-                    renderedFully++
                 }
             }
             addOnDidFailLoadingMapListener { mapFailed = true }
@@ -1274,7 +1295,6 @@ fun FamilyMap(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
-        WeatherScrim(weatherLoading)
         if (loadState == MapLoadState.DONE) {
             edgeMarkers { uids ->
                 currentOnDotTapped(null) // a card that was open makes way
