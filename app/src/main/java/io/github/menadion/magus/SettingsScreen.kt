@@ -405,7 +405,7 @@ fun AboutMapDialog(onClose: () -> Unit, onOpenStreetMap: () -> Unit) {
         title = { Text(stringResource(R.string.about_map), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center) },
         text = {
             Text(
-                stringResource(R.string.about_map_text),
+                stringResource(R.string.about_map_text, java.time.Year.now().value),
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.onSurfaceVariant,
             )

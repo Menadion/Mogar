@@ -30,9 +30,15 @@ class FamilyNameCapTest {
         assertEquals(old, Family.capFamilyName(old, old + "x"))
     }
 
-    @Test fun satelliteCoversThePhilippinesButNotLibya() {
-        assertTrue(Rain.satelliteCovers(121.0))  // Manila
-        assertFalse(Rain.satelliteCovers(13.2))  // Tripoli
-        assertTrue(Rain.satelliteCovers(-150.0)) // past the date line, still in view
+    @Test fun satelliteCoversThePhilippinesAndLibyaButNotTheAmericas() {
+        assertTrue(Rain.satelliteCovers(121.0, meteosat = true))   // Manila
+        assertTrue(Rain.satelliteCovers(13.2, meteosat = true))    // Tripoli
+        assertTrue(Rain.satelliteCovers(-150.0, meteosat = true))  // past the date line, still in view
+        assertFalse(Rain.satelliteCovers(-99.1, meteosat = true))  // Mexico City
+    }
+
+    @Test fun withoutMeteosatLibyaIsOutOfViewAgain() {
+        assertFalse(Rain.satelliteCovers(13.2, meteosat = false))  // Tripoli
+        assertTrue(Rain.satelliteCovers(121.0, meteosat = false))  // Manila
     }
 }

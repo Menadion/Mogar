@@ -151,11 +151,15 @@ object Rain {
     // Real picture runs from about 60E eastward across the date line to about 140W; 0 to 56E and
     // 135W to 90W (everything from Libya to the Americas) came back empty. These are the edges nudged
     // inward to where the picture is solid. Used for one thing: the message that says weather may
-    // not show. NOTE: RainViewer's radar reaches places this does not (Europe, the US), so the
-    // message over-claims there; the family is in the Philippines and Libya, where it holds.
+    // not show. Meteosat (Eumetsat) takes over west of 65E, out to its 74-degree edge, which on the
+    // equator is 74W; that leaves the Americas, unless Meteosat could not be had this time, and then
+    // the gap is everything from 140W to 65E as before. NOTE: RainViewer's radar reaches places this
+    // does not (the US), so the message over-claims there.
     private const val SATELLITE_WEST_EDGE_E = 65.0
     private const val SATELLITE_EAST_EDGE_W = -140.0
-    fun satelliteCovers(lng: Double) = lng >= SATELLITE_WEST_EDGE_E || lng <= SATELLITE_EAST_EDGE_W
+    private const val METEOSAT_WEST_EDGE_W = -WeatherColours.EDGE_DEGREES
+    fun satelliteCovers(lng: Double, meteosat: Boolean) =
+        lng >= SATELLITE_WEST_EDGE_E || lng <= SATELLITE_EAST_EDGE_W || (meteosat && lng >= METEOSAT_WEST_EDGE_W)
 
     var on by mutableStateOf(false)
         private set

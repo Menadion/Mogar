@@ -65,6 +65,17 @@ class WeatherColoursTest {
         assertEquals(0x0F6016, WeatherColours.rainColour(0xFFC4E5B1.toInt()))
     }
 
+    @Test fun aTilesBoxGivesItsAddress() {
+        // Edges in metres worked out separately (Python, from the tile numbers).
+        // Tripoli (13.2E, 32.9N) sits in 6/34/25: 11.25E to 16.875E, 31.95N to 36.6N.
+        assertEquals("6/34/25", WeatherColours.tileAddress(1252344.271424327, 1878516.4071364924, 4383204.9499851465))
+        assertEquals("3/4/2", WeatherColours.tileAddress(0.0, 5009377.085697312, 10018754.171394622))
+        assertEquals("0/0/0", WeatherColours.tileAddress(-20037508.342789244, 20037508.342789244, 20037508.342789244))
+        // The same Greece-and-Turkey tile with a little float noise on every edge.
+        assertEquals("5/18/12", WeatherColours.tileAddress(2504688.9, 3757032.4, 5009377.3))
+        assertNull(WeatherColours.tileAddress(5.0, 5.0, 0.0))
+    }
+
     @Test fun rainGoesSeeThroughWhereTheRadarReaches() {
         // Two columns near Libya, well inside the fence and the edge; radar covers the right half.
         val coverage = WeatherColours.Coverage(2, booleanArrayOf(false, true, false, true))

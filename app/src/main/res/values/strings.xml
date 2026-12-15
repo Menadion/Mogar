@@ -105,7 +105,9 @@
     <string name="keep_running_unfinished">Not finished</string>
     <string name="about_map">About the map</string>
     <string name="about_map_subtitle">Map credits</string>
-    <string name="about_map_text">Map data © OpenStreetMap contributors.\nMap tiles by OpenFreeMap.\nDrawn with MapLibre.</string>
+    <!-- The weather lines are owed: EUMETSAT's data policy (Article 6.3) asks for "Contains modified
+         EUMETSAT Meteosat data" and the year, and Article 22 for credit to H SAF, whose rain it is. -->
+    <string name="about_map_text">Map data © OpenStreetMap contributors.\nMap tiles by OpenFreeMap.\nDrawn with MapLibre.\n\nWeather radar by RainViewer.\nClouds over Asia and the Pacific from NASA GIBS (Himawari).\nContains modified EUMETSAT Meteosat data %1$d.\nSatellite rain from EUMETSAT H SAF.</string>
     <string name="version_line">Mogar version %1$s</string>
     <string name="check_updates">Check for updates</string>
     <string name="update_checking">Checking…</string>

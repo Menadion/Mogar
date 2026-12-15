@@ -167,6 +167,18 @@ object WeatherColours {
         return RAIN_TO[best]
     }
 
+    // The map tile a box is, as "zoom/x/y" (x counted east from 180W, y south from the top of the
+    // map), from the box's west, east and north edges in mercator metres. Rounded, because the box
+    // MapLibre sends carries float noise. Null for a box with no width.
+    fun tileAddress(westX: Double, eastX: Double, northY: Double): String? {
+        val span = eastX - westX
+        if (span <= 0) return null
+        val z = kotlin.math.round(kotlin.math.ln(2 * EARTH_HALF / span) / kotlin.math.ln(2.0)).toInt()
+        val x = kotlin.math.round((westX + EARTH_HALF) / span).toInt()
+        val y = kotlin.math.round((EARTH_HALF - northY) / span).toInt()
+        return "$z/$x/$y"
+    }
+
     // Where RainViewer has radar, one tile's worth. RainViewer publishes its coverage as tiles on
     // the same grid as the map's: opaque black where there is no radar, see-through where there is.
     class Coverage(private val size: Int, private val covered: BooleanArray) {
@@ -187,12 +199,7 @@ object WeatherColours {
     // Null when it cannot be had; the rain then shows in full on that tile, because over Libya a
     // doubled Europe is the smaller harm than no rain. Takes the tile's box in mercator metres.
     private fun radarCoverage(westX: Double, eastX: Double, northY: Double): Coverage? {
-        val span = eastX - westX
-        if (span <= 0) return null
-        val z = kotlin.math.round(kotlin.math.ln(2 * EARTH_HALF / span) / kotlin.math.ln(2.0)).toInt()
-        val x = kotlin.math.round((westX + EARTH_HALF) / span).toInt()
-        val y = kotlin.math.round((EARTH_HALF - northY) / span).toInt()
-        val key = "$z/$x/$y"
+        val key = tileAddress(westX, eastX, northY) ?: return null
         synchronized(coverageSeen) { coverageSeen[key] }?.let { return it }
         val request = okhttp3.Request.Builder().url("$COVERAGE$key/0/0_0.png").build()
         val coverage = coverageClient.newCall(request).execute().use { response ->

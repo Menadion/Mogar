@@ -972,7 +972,7 @@ fun FamilyMap(
                     weatherLoading = false
                     if (loud && tiles != null) {
                         val lng = map?.cameraPosition?.target?.longitude
-                        if (lng != null && !Rain.satelliteCovers(lng)) currentOnNotice(context.getString(R.string.weather_no_coverage))
+                        if (lng != null && !Rain.satelliteCovers(lng, tiles.meteosat != null)) currentOnNotice(context.getString(R.string.weather_no_coverage))
                     }
                     delay(Rain.RECHECK_MS)
                 }
