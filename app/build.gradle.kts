@@ -99,6 +99,9 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore")
 
     implementation("org.maplibre.gl:android-sdk:13.6.1")
+    // MapLibre's own download library, at the version 13.6.1 brings with it, named here only so
+    // WeatherColours can hand MapLibre a client. Moves with MapLibre: check its version on an upgrade.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.android.gms:play-services-location:21.4.0")
 
     // The daily update check, which has to run on a phone nobody opens (see AutoUpdate).

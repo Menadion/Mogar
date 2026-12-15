@@ -165,6 +165,8 @@ private const val RAIN_LAYER = "rain-tiles"
 private const val SATELLITE_SOURCE = "rain-satellite"
 private const val SATELLITE_LAYER = "rain-satellite-tiles"
 private const val COAST_LAYER = "rain-coastline"
+private const val METEOSAT_SOURCE = "rain-meteosat"
+private const val METEOSAT_LAYER = "rain-meteosat-tiles"
 
 // Where the satellite is slid into the style. Liberty's first SymbolLayer is road_one_way_arrow,
 // not a place name, so anchoring on "the first label" left one-way arrows floating on the cloud and
@@ -233,6 +235,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         MapLibre.getInstance(this)
+        WeatherColours.install()
         Diagnostics.noteAppOpened(this)
         GroupRadius.load(this)
         Rain.load(this)
@@ -938,7 +941,7 @@ fun FamilyMap(
             return@LaunchedEffect
         }
         var firstAttempt = true
-        var shownSatellite: String? = null // the satellite URL on the map now
+        var shownSatellite: Pair<String, String?>? = null // the Himawari and Meteosat URLs on the map now
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             try {
                 while (true) {
@@ -954,10 +957,11 @@ fun FamilyMap(
                         tiles == null -> if (loud) currentOnNotice(context.getString(R.string.weather_failed))
                         // A new satellite frame is a new URL, so the whole picture is rebuilt: the old
                         // frame's tiles go with the old source and no seam is left between frames.
-                        s.getLayer(RAIN_LAYER) == null || tiles.satellite != shownSatellite -> {
+                        // Either satellite moving on counts, Himawari's or Meteosat's.
+                        s.getLayer(RAIN_LAYER) == null || (tiles.satellite to tiles.meteosat) != shownSatellite -> {
                             val seen = renderedFully
                             showRain(s, tiles)
-                            shownSatellite = tiles.satellite
+                            shownSatellite = tiles.satellite to tiles.meteosat
                             if (loud) withTimeoutOrNull(Rain.LOAD_CAP_MS) { snapshotFlow { renderedFully }.first { it != seen } }
                         }
                         else -> swapRadar(s, tiles)
@@ -1478,6 +1482,25 @@ private fun showRain(style: Style, tiles: Rain.Tiles) {
     // Set after the add, which is the order MapLibre documents for a layer's zoom range.
     satellite.maxZoom = SATELLITE_HIDE_ABOVE
 
+    // Meteosat, for the half of the world Himawari cannot see (see Eumetsat), directly above
+    // Himawari and fenced at 65E so the two meet there rather than overlap. Same zoom ceiling and
+    // same hide-above as Himawari. Missing when its frame list could not be read: the rest goes up.
+    if (tiles.meteosat != null) {
+        style.addSource(
+            RasterSource(
+                METEOSAT_SOURCE,
+                TileSet("2.2.0", tiles.meteosat).apply {
+                    maxZoom = Rain.SATELLITE_MAX_ZOOM
+                    setBounds(Eumetsat.FENCE_WEST, Eumetsat.FENCE_SOUTH, Eumetsat.FENCE_EAST, Eumetsat.FENCE_NORTH)
+                },
+                256,
+            )
+        )
+        val meteosat = RasterLayer(METEOSAT_LAYER, METEOSAT_SOURCE)
+        style.addLayerAbove(meteosat, SATELLITE_LAYER)
+        meteosat.maxZoom = SATELLITE_HIDE_ABOVE
+    }
+
     // The coastline, traced straight off the water polygons already in the vector source the base
     // map is drawn from -- no second download, no second source. Dark rather than white because the
     // backdrop is always satellite imagery here, where the sea reads mid-grey and a cloud top reads
@@ -1487,7 +1510,7 @@ private fun showRain(style: Style, tiles: Rain.Tiles) {
     if (vector != null) {
         val coast = LineLayer(COAST_LAYER, vector).withSourceLayer(WATER_SOURCE_LAYER)
         coast.setProperties(lineColor("#1A1A1A"), lineWidth(1.2f), lineOpacity(0.85f))
-        style.addLayerAbove(coast, SATELLITE_LAYER)
+        style.addLayerAbove(coast, topSatellite(style))
         coast.maxZoom = SATELLITE_HIDE_ABOVE
     }
 
@@ -1513,17 +1536,24 @@ private fun addRadar(style: Style, tiles: Rain.Tiles) {
             256,
         )
     )
+    // Above both satellites: Meteosat is opaque, and under it the radar over Europe would vanish.
     style.addLayerAbove(
         RasterLayer(RAIN_LAYER, RAIN_SOURCE).withProperties(rasterOpacity(0.65f)),
-        SATELLITE_LAYER,
+        topSatellite(style),
     )
 }
+
+// The higher of the two satellite layers: Meteosat when it is up, Himawari when it is not.
+private fun topSatellite(style: Style): String =
+    if (style.getLayer(METEOSAT_LAYER) != null) METEOSAT_LAYER else SATELLITE_LAYER
 
 private fun removeRain(style: Style) {
     style.getLayer(RAIN_LAYER)?.let { style.removeLayer(it) }
     style.getSource(RAIN_SOURCE)?.let { style.removeSource(it) }
     // The coastline borrows the base map's own source, so the layer goes and the source stays.
     style.getLayer(COAST_LAYER)?.let { style.removeLayer(it) }
+    style.getLayer(METEOSAT_LAYER)?.let { style.removeLayer(it) }
+    style.getSource(METEOSAT_SOURCE)?.let { style.removeSource(it) }
     style.getLayer(SATELLITE_LAYER)?.let { style.removeLayer(it) }
     style.getSource(SATELLITE_SOURCE)?.let { style.removeSource(it) }
 }
