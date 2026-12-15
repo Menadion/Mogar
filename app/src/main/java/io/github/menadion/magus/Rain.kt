@@ -122,7 +122,13 @@ object Rain {
     // The radar frame, plus the satellite that goes under it, plus Meteosat beside the satellite
     // for the half of the world Himawari cannot see (see Eumetsat). Meteosat is null when its frame
     // list could not be read, and the picture goes up without it.
-    data class Tiles(val radar: String, val satellite: String = SATELLITE, val meteosat: String? = null)
+    // EUMETSAT's rain (eumetsatRain) goes with the radar, filling in where radar does not reach.
+    data class Tiles(
+        val radar: String,
+        val satellite: String = SATELLITE,
+        val meteosat: String? = null,
+        val eumetsatRain: String? = null,
+    )
 
     // RainViewer's colour ramp 4, the one closest to a television forecast, with their smoothing
     // and separate snow colours on (the "1_1" options pair).
@@ -170,13 +176,16 @@ object Rain {
     suspend fun latest(context: Context): Tiles? = coroutineScope {
         val satellite = async(Dispatchers.IO) { latestSatelliteUrl() }
         // Wrapped, so nothing that goes wrong on EUMETSAT's side can take the rest down with it.
-        val meteosat = async(Dispatchers.IO) {
-            runCatching {
-                Eumetsat.latestFrame(Eumetsat.METEOSAT_LAYER)?.let { Eumetsat.tileUrl(Eumetsat.METEOSAT_LAYER, it) }
-            }.getOrNull()
+        val pin = if (BuildConfig.DEBUG) Eumetsat.DEBUG_PIN else null
+        fun eumetsat(layer: String) = async(Dispatchers.IO) {
+            runCatching { (pin ?: Eumetsat.latestFrame(layer))?.let { Eumetsat.tileUrl(layer, it) } }.getOrNull()
         }
+        val meteosat = eumetsat(Eumetsat.METEOSAT_LAYER)
+        val eumetsatRain = eumetsat(Eumetsat.RAIN_LAYER)
         val radar = async(Dispatchers.IO) { latestRadar(context) }
-        radar.await()?.let { Tiles(radar = it, satellite = satellite.await(), meteosat = meteosat.await()) }
+        radar.await()?.let {
+            Tiles(radar = it, satellite = satellite.await(), meteosat = meteosat.await(), eumetsatRain = eumetsatRain.await())
+        }
     }
 
     // The newest radar frame's tile template, or null. Blocking, so call it off the main thread.

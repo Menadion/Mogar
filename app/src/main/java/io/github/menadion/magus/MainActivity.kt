@@ -167,6 +167,8 @@ private const val SATELLITE_LAYER = "rain-satellite-tiles"
 private const val COAST_LAYER = "rain-coastline"
 private const val METEOSAT_SOURCE = "rain-meteosat"
 private const val METEOSAT_LAYER = "rain-meteosat-tiles"
+private const val EUMETSAT_RAIN_SOURCE = "rain-eumetsat"
+private const val EUMETSAT_RAIN_LAYER = "rain-eumetsat-tiles"
 
 // Where the satellite is slid into the style. Liberty's first SymbolLayer is road_one_way_arrow,
 // not a place name, so anchoring on "the first label" left one-way arrows floating on the cloud and
@@ -1518,11 +1520,17 @@ private fun showRain(style: Style, tiles: Rain.Tiles) {
 }
 
 // A new radar frame is a new tile URL, not new data at the same one, so the source is rebuilt
-// rather than updated. Only the radar: the satellite and the coastline stay where they are.
+// rather than updated. Only the rain, radar and EUMETSAT's: the satellites and the coastline stay.
 private fun swapRadar(style: Style, tiles: Rain.Tiles) {
+    removeRadar(style)
+    addRadar(style, tiles)
+}
+
+private fun removeRadar(style: Style) {
+    style.getLayer(EUMETSAT_RAIN_LAYER)?.let { style.removeLayer(it) }
+    style.getSource(EUMETSAT_RAIN_SOURCE)?.let { style.removeSource(it) }
     style.getLayer(RAIN_LAYER)?.let { style.removeLayer(it) }
     style.getSource(RAIN_SOURCE)?.let { style.removeSource(it) }
-    addRadar(style, tiles)
 }
 
 private fun addRadar(style: Style, tiles: Rain.Tiles) {
@@ -1541,6 +1549,27 @@ private fun addRadar(style: Style, tiles: Rain.Tiles) {
         RasterLayer(RAIN_LAYER, RAIN_SOURCE).withProperties(rasterOpacity(0.65f)),
         topSatellite(style),
     )
+
+    // EUMETSAT's rain, where radar does not reach (Libya). Already in the radar's colours and
+    // already blank wherever the radar has coverage (WeatherColours), so the two never overlap;
+    // same opacity, so rain looks the same either side (M, 2026-12-15: "Same 0.65"). Shown at every
+    // zoom like the radar, since over Libya it is the only rain there is.
+    if (tiles.eumetsatRain != null) {
+        style.addSource(
+            RasterSource(
+                EUMETSAT_RAIN_SOURCE,
+                TileSet("2.2.0", tiles.eumetsatRain).apply {
+                    maxZoom = Eumetsat.RAIN_MAX_ZOOM
+                    setBounds(Eumetsat.FENCE_WEST, Eumetsat.FENCE_SOUTH, Eumetsat.FENCE_EAST, Eumetsat.FENCE_NORTH)
+                },
+                256,
+            )
+        )
+        style.addLayerAbove(
+            RasterLayer(EUMETSAT_RAIN_LAYER, EUMETSAT_RAIN_SOURCE).withProperties(rasterOpacity(0.65f)),
+            RAIN_LAYER,
+        )
+    }
 }
 
 // The higher of the two satellite layers: Meteosat when it is up, Himawari when it is not.
@@ -1548,8 +1577,7 @@ private fun topSatellite(style: Style): String =
     if (style.getLayer(METEOSAT_LAYER) != null) METEOSAT_LAYER else SATELLITE_LAYER
 
 private fun removeRain(style: Style) {
-    style.getLayer(RAIN_LAYER)?.let { style.removeLayer(it) }
-    style.getSource(RAIN_SOURCE)?.let { style.removeSource(it) }
+    removeRadar(style)
     // The coastline borrows the base map's own source, so the layer goes and the source stays.
     style.getLayer(COAST_LAYER)?.let { style.removeLayer(it) }
     style.getLayer(METEOSAT_LAYER)?.let { style.removeLayer(it) }

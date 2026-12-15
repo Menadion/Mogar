@@ -15,6 +15,21 @@ object Eumetsat {
     private const val HOST = "https://view.eumetsat.int/geoserver"
     const val METEOSAT_LAYER = "msg_fes:ir108"
 
+    // Rain for the same half of the world: H SAF's precipitation rate (h60b), worked out from
+    // Meteosat and microwave satellites, every 15 minutes. A SAF product, so also "Core" (Article
+    // 20). Shown only where RainViewer has no radar (M, 2026-12-15: "Only where no radar"), which
+    // takes in Libya, the Sahara and Arabia; see WeatherColours.
+    const val RAIN_LAYER = "msg_fes:h60b"
+
+    // Rain is worked out on a grid of a few kilometres, so zoom 6 is already finer than the data;
+    // past it MapLibre stretches the zoom-6 tile, like the radar past 7.
+    const val RAIN_MAX_ZOOM = 6f
+
+    // DEBUG BUILDS ONLY. A frame time here replaces the newest one for both EUMETSAT layers, so a
+    // dry day can still be tested against real rain: "2023-09-10T18:00:00Z" is Storm Daniel over
+    // eastern Libya, the night before Derna. Keep it null in anything committed.
+    val DEBUG_PIN: String? = null
+
     // Meteosat's picture stops at 65E, where Himawari's takes over (M, 2026-12-15: one seam, fixed
     // at 65E at every zoom). West, south and north are the edges of what the satellite can see, so
     // the map never asks for a tile it would only draw empty. Bounds work in whole tiles: a tile

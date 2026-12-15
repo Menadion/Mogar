@@ -49,16 +49,23 @@ object WeatherColours {
         val request = chain.request()
         val response = chain.proceed(request)
         val url = request.url
-        if (url.host != EUMETSAT_HOST || url.queryParameter("layers") != Eumetsat.METEOSAT_LAYER) return response
+        if (url.host != EUMETSAT_HOST) return response
+        val layer = url.queryParameter("layers")
+        if (layer != Eumetsat.METEOSAT_LAYER && layer != Eumetsat.RAIN_LAYER) return response
         if (!response.isSuccessful) return response
         val box = url.queryParameter("bbox")?.split(",")?.mapNotNull { it.toDoubleOrNull() }
         if (box == null || box.size != 4) return response
         val body = response.body ?: return response
         // Reading the body uses it up, so from here a response always goes back with these bytes:
-        // coloured if that worked, the original grey if it did not.
+        // coloured if that worked, the original if it did not.
         val bytes = body.bytes()
+        val degrees = Box(lonOf(box[0]), latOf(box[1]), lonOf(box[2]), latOf(box[3]))
         val coloured = runCatching {
-            recolourPng(bytes, Box(lonOf(box[0]), latOf(box[1]), lonOf(box[2]), latOf(box[3])))
+            if (layer == Eumetsat.METEOSAT_LAYER) recolourPng(bytes) { recolourPixels(it, w(it), degrees) }
+            else {
+                val radar = radarCoverage(box[0], box[2], box[3])
+                recolourPng(bytes) { recolourRainPixels(it, w(it), degrees, radar) }
+            }
         }.getOrNull()
         return response.newBuilder()
             .body((coloured ?: bytes).toResponseBody(PNG))
@@ -83,14 +90,18 @@ object WeatherColours {
     const val EDGE_DEGREES = 74.0
     private val EDGE_COS = cos(Math.toRadians(EDGE_DEGREES))
 
-    private fun recolourPng(png: ByteArray, box: Box): ByteArray? {
+    // Tiles are square, so a tile's width is the square root of its pixel count.
+    private fun w(pixels: IntArray) = kotlin.math.sqrt(pixels.size.toDouble()).toInt()
+
+    private fun recolourPng(png: ByteArray, paint: (IntArray) -> Unit): ByteArray? {
         val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
         val w = bitmap.width
         val h = bitmap.height
+        if (w != h) return null
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h) // straight (not premultiplied) ARGB
         bitmap.recycle()
-        recolourPixels(pixels, w, box)
+        paint(pixels)
         val out = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
         val stream = ByteArrayOutputStream()
         out.compress(Bitmap.CompressFormat.PNG, 100, stream)
@@ -103,7 +114,15 @@ object WeatherColours {
     // every pixel east of 65E, so Meteosat stops exactly where Himawari takes over, at every zoom
     // (M, 2026-12-15: "65°E exact"; the map's own fence only works in whole tiles), and every pixel
     // past EDGE_DEGREES from under the satellite.
-    fun recolourPixels(pixels: IntArray, width: Int, box: Box) {
+    fun recolourPixels(pixels: IntArray, width: Int, box: Box) =
+        paint(pixels, width, box, null) { CLOUD[(it shr 16) and 0xFF] }
+
+    // Rain the same way, with its own colours, and one more cut: wherever RainViewer has radar, the
+    // radar shows the rain and this goes see-through, so no place gets two rains (M, 2026-12-15).
+    fun recolourRainPixels(pixels: IntArray, width: Int, box: Box, radar: Coverage?) =
+        paint(pixels, width, box, radar, ::rainColour)
+
+    private inline fun paint(pixels: IntArray, width: Int, box: Box, radar: Coverage?, colour: (Int) -> Int) {
         val height = pixels.size / width
         val cut = cutColumn(width, box.west, box.east)
         // Distance from 0N 0E, as its cosine: cos(lat) * cos(lon). One per column, one per row.
@@ -113,11 +132,82 @@ object WeatherColours {
         val cosLat = DoubleArray(height) { cos(Math.toRadians(latOf(yNorth - (it + 0.5) / height * (yNorth - ySouth)))) }
         for (i in pixels.indices) {
             val x = i % width
+            val y = i / width
             val p = pixels[i]
             val alpha = p ushr 24
-            pixels[i] = if (x >= cut || alpha == 0 || cosLat[i / width] * cosLon[x] < EDGE_COS) 0
-            else (alpha shl 24) or (CLOUD[(p shr 16) and 0xFF] and 0xFFFFFF)
+            pixels[i] = if (x >= cut || alpha == 0 || cosLat[y] * cosLon[x] < EDGE_COS) 0
+            else if (radar != null && radar.covers(x, y, width, height)) 0
+            else (alpha shl 24) or (colour(p) and 0xFFFFFF)
         }
+    }
+
+    // EUMETSAT draws rain with its own 11-step scale (style msg_h60b_h63, read off its legend), and
+    // smooths between steps, so a pixel takes the step nearest its colour. Each step's rate went
+    // through the radar formula (Marshall-Palmer, Z = 200 R^1.6) to a radar reading, and that
+    // reading's colour in RainViewer's TWC scheme (the one Rain uses) is what it becomes: the same
+    // rain is the same colour on either side of the radar's edge (M, 2026-12-15: "Keep, next").
+    //                           mm/h:     0.58      1.47      2.47      3.97      5.96      8.46     12.45     17.45     24.95     39.55     49.6
+    private val RAIN_FROM = intArrayOf(0xE3F4C0, 0xC6E8B3, 0xA2DAB7, 0x7ECCBA, 0x60C2BF, 0x41B7C4, 0x2FA4C2, 0x1D91BF, 0x2078B4, 0x225EA8, 0x0C2C85)
+    private val RAIN_TO = intArrayOf(0x25A635, 0x0F6016, 0x0A4E0E, 0x033604, 0xFFFF00, 0xFFB200, 0xFA6500, 0xF03200, 0xE60000, 0xD20000, 0xCD0000)
+
+    fun rainColour(p: Int): Int {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        var best = 0
+        var bestD = Int.MAX_VALUE
+        for (k in RAIN_FROM.indices) {
+            val c = RAIN_FROM[k]
+            val dr = r - ((c shr 16) and 0xFF)
+            val dg = g - ((c shr 8) and 0xFF)
+            val db = b - (c and 0xFF)
+            val d = dr * dr + dg * dg + db * db
+            if (d < bestD) { bestD = d; best = k }
+        }
+        return RAIN_TO[best]
+    }
+
+    // Where RainViewer has radar, one tile's worth. RainViewer publishes its coverage as tiles on
+    // the same grid as the map's: opaque black where there is no radar, see-through where there is.
+    class Coverage(private val size: Int, private val covered: BooleanArray) {
+        fun covers(x: Int, y: Int, width: Int, height: Int): Boolean =
+            covered[(y * size / height) * size + x * size / width]
+    }
+
+    private const val COVERAGE = "https://tilecache.rainviewer.com/v2/coverage/0/256/"
+
+    // Coverage only changes when a radar is added or lost, so a tile's is fetched once per run and
+    // kept (a few hundred at most, at the zooms rain is fetched for). Its own client, without the
+    // recolouring step: this is a RainViewer request, not a map tile.
+    private val coverageClient by lazy { OkHttpClient() }
+    private val coverageSeen = object : LinkedHashMap<String, Coverage>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Coverage>?) = size > 512
+    }
+
+    // Null when it cannot be had; the rain then shows in full on that tile, because over Libya a
+    // doubled Europe is the smaller harm than no rain. Takes the tile's box in mercator metres.
+    private fun radarCoverage(westX: Double, eastX: Double, northY: Double): Coverage? {
+        val span = eastX - westX
+        if (span <= 0) return null
+        val z = kotlin.math.round(kotlin.math.ln(2 * EARTH_HALF / span) / kotlin.math.ln(2.0)).toInt()
+        val x = kotlin.math.round((westX + EARTH_HALF) / span).toInt()
+        val y = kotlin.math.round((EARTH_HALF - northY) / span).toInt()
+        val key = "$z/$x/$y"
+        synchronized(coverageSeen) { coverageSeen[key] }?.let { return it }
+        val request = okhttp3.Request.Builder().url("$COVERAGE$key/0/0_0.png").build()
+        val coverage = coverageClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val bytes = response.body?.bytes() ?: return null
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val size = bitmap.width
+            if (bitmap.height != size) return null
+            val pixels = IntArray(size * size)
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+            bitmap.recycle()
+            Coverage(size, BooleanArray(pixels.size) { (pixels[it] ushr 24) < 128 })
+        }
+        synchronized(coverageSeen) { coverageSeen[key] = coverage }
+        return coverage
     }
 
     // Degrees of latitude back to web-mercator metres: rows are evenly spaced in metres, not degrees.

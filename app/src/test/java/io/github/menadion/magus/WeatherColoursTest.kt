@@ -54,6 +54,28 @@ class WeatherColoursTest {
         assertEquals(0, pixels[3]) // east of 65E
     }
 
+    @Test fun eachRainStepBecomesItsRadarColour() {
+        assertEquals(0x25A635, WeatherColours.rainColour(0xFFE3F4C0.toInt())) // 0.58 mm/h: light green
+        assertEquals(0xFFFF00, WeatherColours.rainColour(0xFF60C2BF.toInt())) // 5.96 mm/h: yellow
+        assertEquals(0xCD0000, WeatherColours.rainColour(0xFF0C2C85.toInt())) // 49.6 mm/h: red
+    }
+
+    @Test fun aSmoothedShadeTakesTheNearestStep() {
+        // Seen in a live tile: C4E5B1 sits by the 1.47 mm/h step (C6E8B3).
+        assertEquals(0x0F6016, WeatherColours.rainColour(0xFFC4E5B1.toInt()))
+    }
+
+    @Test fun rainGoesSeeThroughWhereTheRadarReaches() {
+        // Two columns near Libya, well inside the fence and the edge; radar covers the right half.
+        val coverage = WeatherColours.Coverage(2, booleanArrayOf(false, true, false, true))
+        val pixels = IntArray(4) { 0xFFE3F4C0.toInt() }
+        WeatherColours.recolourRainPixels(pixels, 2, WeatherColours.Box(10.0, 25.0, 20.0, 30.0), coverage)
+        assertEquals(0xFF25A635.toInt(), pixels[0])
+        assertEquals(0, pixels[1])
+        assertEquals(0xFF25A635.toInt(), pixels[2])
+        assertEquals(0, pixels[3])
+    }
+
     @Test fun pastTheEdgeOfTheSatellitesGoodViewGoesSeeThrough() {
         // One column at 10E. Row centres at about 72N (73 degrees out: kept) and 66N (67: kept)
         // in the first tile; at 80N (80 degrees out: cut) in the second.
