@@ -81,6 +81,11 @@
             android:name=".SharingReminderReceiver"
             android:exported="false" />
 
+        <!-- The "Turn off" button on the sharing bar -->
+        <receiver
+            android:name=".SharingOffReceiver"
+            android:exported="false" />
+
         <!--
           The phone's own location switch has no receiver here on purpose: PROVIDERS_CHANGED and
           MODE_CHANGED are implicit broadcasts, which since Android 8 never reach a receiver

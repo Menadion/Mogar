@@ -286,6 +286,7 @@
     <string name="sharing_your_location">Sharing your location</string>
     <string name="also_sharing">Also sharing: %1$s</string>
     <string name="family_sharing_title">Family sharing location</string>
+    <string name="sharing_turn_off">Turn off</string>
 
     <!-- "Sharing stopped" notice, after a restart the sharer could not start from -->
     <string name="channel_stopped">Sharing stopped</string>

@@ -97,6 +97,7 @@ object FamilySharingNotifier {
     const val CHANNEL_SILENT = "sharing"
     const val CHANNEL_ALERT = "family-sharing"
     private const val RECHECK_INTERVAL_MS = 60_000L
+    private const val TURN_OFF_REQUEST = 2
 
     @Volatile var latestSharers: List<ActiveSharer> = emptyList()
     @Volatile private var screenOpen: Boolean = false
@@ -183,6 +184,17 @@ object FamilySharingNotifier {
 
         if (sharers.isNotEmpty()) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
+        // One tap off, no screen (M, 2026-12-16). Only while my own sharing is on: the family-only
+        // bar has nothing of mine to turn off. The bar's own tap still opens the map.
+        if (ownSharing) {
+            val turnOff = PendingIntent.getBroadcast(
+                context,
+                TURN_OFF_REQUEST,
+                Intent(context, SharingOffReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, context.getString(R.string.sharing_turn_off), turnOff)
         }
         return builder.build()
     }
