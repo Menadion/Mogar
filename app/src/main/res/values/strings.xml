@@ -282,6 +282,7 @@
     <!-- Sharing service notification -->
     <string name="channel_sharing">Location sharing</string>
     <string name="channel_family_sharing">Family sharing</string>
+    <string name="channel_sharing_own">Your location sharing</string>
     <string name="sharing_with">Sharing your location with %1$s</string>
     <string name="sharing_your_location">Sharing your location</string>
     <string name="also_sharing">Also sharing: %1$s</string>

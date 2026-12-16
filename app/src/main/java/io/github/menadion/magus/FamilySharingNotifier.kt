@@ -96,6 +96,12 @@ object FamilySharingNotifier {
     const val NOTIFICATION_ID = 1
     const val CHANNEL_SILENT = "sharing"
     const val CHANNEL_ALERT = "family-sharing"
+    // My own sharing bar (M, 2026-12-16). Default importance so the bar sits at the top of the shade,
+    // expanded, and "Turn off" is one tap; under "Silent" (CHANNEL_SILENT, low) it was collapsed and
+    // the button needed an expand first. No sound, no vibration: still silent. A new ID because an
+    // existing channel's importance can't be raised in code. CHANNEL_SILENT stays for the
+    // family-only bar, which has no button.
+    const val CHANNEL_OWN = "sharing-own"
     private const val RECHECK_INTERVAL_MS = 60_000L
     private const val TURN_OFF_REQUEST = 2
 
@@ -149,8 +155,19 @@ object FamilySharingNotifier {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERT, context.getString(R.string.channel_family_sharing), NotificationManager.IMPORTANCE_DEFAULT)
         )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_OWN, context.getString(R.string.channel_sharing_own), NotificationManager.IMPORTANCE_DEFAULT)
+                .apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+        )
 
-        val channelId = if (ping) CHANNEL_ALERT else CHANNEL_SILENT
+        val channelId = when {
+            ping -> CHANNEL_ALERT
+            ownSharing -> CHANNEL_OWN
+            else -> CHANNEL_SILENT
+        }
         val formatted = formatSharers(sharers)
         val (title, body) = when {
             ownSharing && sharers.isEmpty() ->
