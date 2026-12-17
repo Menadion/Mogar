@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.menadion.magus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 24
-        versionName = "0.19.0"
+        versionCode = 25
+        versionName = "0.19.1"
         // Whose GitHub releases the in-app updater offers. Set in gradle.properties
         // (mogar.updateRepo); empty switches update checks off. See SETUP.md.
         val updateRepo = (project.findProperty("mogar.updateRepo") as String?)?.trim().orEmpty()
