@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The "Turn off" pill on the sharing bar in dark mode: the dark theme's primary and onPrimary (Theme.kt). -->
+    <color name="bar_button">#B4C5FF</color>
+    <color name="bar_button_text">#0A1F5C</color>
+</resources>

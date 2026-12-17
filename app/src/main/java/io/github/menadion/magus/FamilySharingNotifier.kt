@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.widget.RemoteViews
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -104,6 +105,8 @@ object FamilySharingNotifier {
     const val CHANNEL_OWN = "sharing-own"
     private const val RECHECK_INTERVAL_MS = 60_000L
     private const val TURN_OFF_REQUEST = 2
+    // Expanded bar: room for a long "Also sharing" list before it ellipsizes.
+    private const val BIG_BODY_LINES = 6
 
     @Volatile var latestSharers: List<ActiveSharer> = emptyList()
     @Volatile private var screenOpen: Boolean = false
@@ -199,11 +202,12 @@ object FamilySharingNotifier {
             .setOnlyAlertOnce(!ping)
             .setSilent(!ping)
 
-        if (sharers.isNotEmpty()) {
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
-        }
         // One tap off, no screen (M, 2026-12-16). Only while my own sharing is on: the family-only
         // bar has nothing of mine to turn off. The bar's own tap still opens the map.
+        // The button is drawn inside our own layout, not added as a notification action: HyperOS
+        // shows every notification collapsed and hides actions until it is expanded, and an app
+        // cannot force it open (seen on his Xiaomi, 0.19.0). A button in the collapsed view shows
+        // on every skin. Title and text stay set on the builder for the lock screen and TalkBack.
         if (ownSharing) {
             val turnOff = PendingIntent.getBroadcast(
                 context,
@@ -211,10 +215,29 @@ object FamilySharingNotifier {
                 Intent(context, SharingOffReceiver::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            builder.addAction(0, context.getString(R.string.sharing_turn_off), turnOff)
+            builder
+                .setCustomContentView(barView(context, title, body, turnOff, bodyLines = 1))
+                .setCustomBigContentView(barView(context, title, body, turnOff, bodyLines = BIG_BODY_LINES))
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+        } else if (sharers.isNotEmpty()) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         }
         return builder.build()
     }
+
+    private fun barView(
+        context: Context,
+        title: String,
+        body: String,
+        turnOff: PendingIntent,
+        bodyLines: Int,
+    ): RemoteViews =
+        RemoteViews(context.packageName, R.layout.notification_sharing_bar).apply {
+            setTextViewText(R.id.bar_title, title)
+            setTextViewText(R.id.bar_text, body)
+            setInt(R.id.bar_text, "setMaxLines", bodyLines)
+            setOnClickPendingIntent(R.id.bar_turn_off, turnOff)
+        }
 
     fun onMembers(context: Context, allMembers: List<Member>) {
         appContext = context.applicationContext

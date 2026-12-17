@@ -2,4 +2,8 @@
     <!-- The launcher icon's background layer: plain white behind the pebble-and-ripple mark
          (design/handoff/LOGO.md). -->
     <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- The "Turn off" pill on the sharing bar: the app's primary and onPrimary (Theme.kt). Dark
+         mode's pair is in values-night. -->
+    <color name="bar_button">#2F55C4</color>
+    <color name="bar_button_text">#FFFFFF</color>
 </resources>
