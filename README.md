@@ -68,11 +68,11 @@ uses my Firebase project, see [Privacy](#privacy).
 
 ## What it stores
 
-Only what the map needs: a name, a family code, the latest location (overwritten each time,
-no history), battery, last seen, an optional picture shrunk to 128 pixels, and an optional
-phone number seen only by the family. Sign-in is anonymous. Nothing else, no emails. Data
-lives in a Firebase project: mine if you use the release APK, yours if you build it yourself
-(see [Privacy](#privacy)).
+Only what the map needs: a name, a family code, the latest location plus a rolling 8-hour trail
+while sharing is on (older points drop automatically), battery, last seen, an optional picture
+shrunk to 128 pixels, and an optional phone number seen only by the family. Sign-in is anonymous.
+Nothing else, no emails. Data lives in a Firebase project: mine if you use the release APK, yours
+if you build it yourself (see [Privacy](#privacy)).
 
 ## Privacy
 
@@ -80,9 +80,9 @@ The release APK uses a Firebase project I own, so I can technically read every f
 I don't look at locations. I read only the feedback people send from Settings and the
 settings-page reports phones can opt in to. Families can't see each other.
 
-Leaving a family in the app deletes your record from it: name, location, picture, phone number.
-If you would rather not trust any of this, [build it yourself](#building-it-yourself) and the
-data is yours alone.
+Leaving a family in the app deletes your record from it: name, location and trail, picture,
+phone number. If you would rather not trust any of this, [build it yourself](#building-it-yourself)
+and the data is yours alone.
 
 ## Installing
 
