@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -26,8 +27,12 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.firebase.firestore.ListenerRegistration
 
-// Every 5 minutes, even with the app closed.
+// Upload to Firebase every 5 minutes, even with the app closed (M's call, 2026-12-19: keep 5-min
+// background upload while sampling GPS locally every 30 s so the trail traces real streets with
+// zero extra Firestore writes).
 private const val SHARE_EVERY_MS = 5 * 60_000L
+private const val SAMPLE_EVERY_MS = 30_000L
+private const val MIN_SAMPLE_MS = 15_000L
 
 // The "sharing stopped, open Mogar" notice, its own channel so it can make a sound.
 private const val STOPPED_CHANNEL_ID = "stopped"
@@ -38,12 +43,21 @@ private const val STOPPED_NOTIFICATION_ID = 3
 class ShareService : Service() {
     private lateinit var client: FusedLocationProviderClient
     private var listening = false
+    private var lastUploadElapsed = 0L
     private var locationSwitch: BroadcastReceiver? = null
     private var familyWatch: ListenerRegistration? = null
 
     private val onLocation = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            result.lastLocation?.let { Family.sendLocation(this@ShareService, it) }
+            for (loc in result.locations) {
+                TrailStore.record(this@ShareService, loc)
+            }
+            val latest = result.lastLocation ?: return
+            val elapsed = SystemClock.elapsedRealtime()
+            if (lastUploadElapsed == 0L || elapsed - lastUploadElapsed >= SHARE_EVERY_MS) {
+                lastUploadElapsed = elapsed
+                Family.sendLocation(this@ShareService, latest)
+            }
         }
     }
 
@@ -91,14 +105,20 @@ class ShareService : Service() {
         // saying the same thing was noise (M, 2026-12-02).
         if (!listening) {
             listening = true
-            // Balanced: Wi-Fi and cell towers, roughly 100 m, light on battery.
-            val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, SHARE_EVERY_MS)
-                .setMinUpdateIntervalMillis(SHARE_EVERY_MS)
+            // True GPS while sharing is on: traces real streets locally and works out at sea with
+            // no cell towers; uploads stay batched to SHARE_EVERY_MS. Stops when sharing turns off.
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, SAMPLE_EVERY_MS)
+                .setMinUpdateIntervalMillis(MIN_SAMPLE_MS)
                 .build()
             client.requestLocationUpdates(request, onLocation, Looper.getMainLooper())
             // Send one right away, so switching sharing on shows up without a 5-minute wait.
-            client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-                .addOnSuccessListener { location -> location?.let { Family.sendLocation(this, it) } }
+            client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { location ->
+                    location?.let {
+                        lastUploadElapsed = SystemClock.elapsedRealtime()
+                        Family.sendLocation(this, it)
+                    }
+                }
         }
         return START_STICKY
     }

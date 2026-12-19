@@ -127,14 +127,30 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression.get
 import org.maplibre.android.style.layers.Property.ICON_ANCHOR_CENTER
+import org.maplibre.android.style.layers.Property.LINE_CAP_BUTT
+import org.maplibre.android.style.layers.Property.LINE_CAP_ROUND
+import org.maplibre.android.style.layers.Property.LINE_JOIN_ROUND
+import org.maplibre.android.style.layers.Property.NONE
+import org.maplibre.android.style.layers.Property.VISIBLE
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeOpacity
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.iconImage
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
+import org.maplibre.android.style.layers.PropertyFactory.visibility
+import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
@@ -144,6 +160,7 @@ import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 // OpenFreeMap: free map tiles, no key. Swapping to an offline file later changes only this line.
@@ -161,6 +178,12 @@ private const val SEND_EVERY_MS = 60_000L
 
 private const val FAMILY_SOURCE = "family"
 private const val ME_SOURCE = "me"
+private const val TRAIL_SOURCE = "trail"
+private const val TRAIL_START_SOURCE = "trail-start"
+private const val TRAIL_CASING_LAYER = "trail-casing"
+private const val TRAIL_SOLID_LAYER = "trail-solid"
+private const val TRAIL_DASHED_LAYER = "trail-dashed"
+private const val TRAIL_START_LAYER = "trail-start-dot"
 private const val RAIN_SOURCE = "rain"
 private const val RAIN_LAYER = "rain-tiles"
 private const val SATELLITE_SOURCE = "rain-satellite"
@@ -1194,6 +1217,12 @@ fun FamilyMap(
         }
     }
 
+    // Draw the 8-hour GPS trail only for the currently selected member (including "You").
+    LaunchedEffect(style, members, me, now, selectedUid, sharing, myLocation) {
+        val s = style ?: return@LaunchedEffect
+        showSelectedTrail(context, s, members, me, colors, now, selectedUid, sharing, myPlace())
+    }
+
     // Picking a person flies the camera to them, aimed at the gap between the top card and the
     // member card. Closing the card leaves the camera there; only Show everyone zooms back out to
     // fit everyone (M's change, 2026-09-26, to HANDOFF.md section 4).
@@ -1387,7 +1416,9 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
     var lastSent = 0L
     fun maybeSend(location: Location) {
         onLocation(location)
-        drawMe(context, style, location, Family.isSharing(context), hidden(), selected())
+        val sharingNow = Family.isSharing(context)
+        if (sharingNow) TrailStore.record(context, location)
+        drawMe(context, style, location, sharingNow, hidden(), selected())
         val now = SystemClock.elapsedRealtime()
         if (lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
             lastSent = now
@@ -1607,8 +1638,50 @@ private fun removeRain(style: Style) {
 }
 
 // Family members are drawn from one list of points, each with its own picture (see Markers).
-// Pictures keep their size at every zoom and never hide each other.
+// Pictures keep their size at every zoom and never hide each other. The selected member's trail
+// sits right underneath the dots so pins and name tags stay legible.
 private fun addFamilyLayers(style: Style) {
+    style.addSource(GeoJsonSource(TRAIL_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addSource(GeoJsonSource(TRAIL_START_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addLayer(
+        LineLayer(TRAIL_CASING_LAYER, TRAIL_SOURCE).withProperties(
+            lineColor(android.graphics.Color.WHITE),
+            lineWidth(6.5f),
+            lineOpacity(0.90f),
+            lineCap(LINE_CAP_ROUND),
+            lineJoin(LINE_JOIN_ROUND),
+        )
+    )
+    style.addLayer(
+        LineLayer(TRAIL_SOLID_LAYER, TRAIL_SOURCE).withProperties(
+            lineColor(Markers.YOU_COLOR),
+            lineWidth(4.0f),
+            lineOpacity(0.95f),
+            lineCap(LINE_CAP_ROUND),
+            lineJoin(LINE_JOIN_ROUND),
+            visibility(NONE),
+        )
+    )
+    style.addLayer(
+        LineLayer(TRAIL_DASHED_LAYER, TRAIL_SOURCE).withProperties(
+            lineColor(Markers.YOU_COLOR),
+            lineWidth(3.5f),
+            lineOpacity(0.55f),
+            lineCap(LINE_CAP_BUTT),
+            lineJoin(LINE_JOIN_ROUND),
+            lineDasharray(arrayOf(2.2f, 1.8f)),
+            visibility(NONE),
+        )
+    )
+    style.addLayer(
+        CircleLayer(TRAIL_START_LAYER, TRAIL_START_SOURCE).withProperties(
+            circleRadius(5.0f),
+            circleColor(android.graphics.Color.WHITE),
+            circleStrokeWidth(2.5f),
+            circleStrokeColor(Markers.YOU_COLOR),
+        )
+    )
+
     style.addSource(GeoJsonSource(FAMILY_SOURCE, FeatureCollection.fromFeatures(emptyList())))
     style.addLayer(
         SymbolLayer("family-dots", FAMILY_SOURCE).withProperties(
@@ -1628,6 +1701,95 @@ private fun addFamilyLayers(style: Style) {
             iconAllowOverlap(true),
             iconIgnorePlacement(true),
         )
+    )
+}
+
+// Draws the 8-hour GPS trail for whoever is currently selected (M's rulings, 2026-12-19):
+// solid in their own colour while sharing/quiet, faded and dashed while paused, with a hollow
+// start dot. Clears immediately when no card is open.
+private fun showSelectedTrail(
+    context: Context,
+    style: Style,
+    members: List<Member>,
+    me: Member?,
+    colors: Map<String, Int>,
+    now: Long,
+    selectedUid: String?,
+    sharing: Boolean,
+    myPlace: LatLng?,
+) {
+    val lineSource = style.getSourceAs<GeoJsonSource>(TRAIL_SOURCE) ?: return
+    val startSource = style.getSourceAs<GeoJsonSource>(TRAIL_START_SOURCE) ?: return
+    fun clear() {
+        lineSource.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+        startSource.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+        style.getLayerAs<LineLayer>(TRAIL_SOLID_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(visibility(NONE))
+    }
+    if (selectedUid == null) {
+        clear()
+        return
+    }
+
+    val myUid = FirebaseAuth.getInstance().currentUser?.uid
+    val isMe = (myUid != null && selectedUid == myUid) || selectedUid == "me"
+    val points: List<TrailPoint>
+    val liveLat: Double?
+    val liveLng: Double?
+    val liveTime: Long?
+    val color: Int
+    val paused: Boolean
+
+    if (isMe) {
+        points = TrailStore.current(context, now).ifEmpty { me?.trail.orEmpty() }
+        liveLat = myPlace?.latitude
+        liveLng = myPlace?.longitude
+        liveTime = if (sharing) now else me?.updatedAtMillis
+        color = Markers.YOU_COLOR
+        paused = !sharing
+    } else {
+        val member = members.find { it.uid == selectedUid }
+        if (member == null) {
+            clear()
+            return
+        }
+        points = member.trail
+        liveLat = member.lat
+        liveLng = member.lng
+        liveTime = member.updatedAtMillis
+        color = colors[member.uid] ?: MogarColors.FamilyGreen.toArgb()
+        paused = !member.sharing
+    }
+
+    val segments = Trail.segments(points, now, liveLat, liveLng, liveTime)
+    if (segments.isEmpty()) {
+        clear()
+        return
+    }
+
+    val lineFeatures = segments.map { seg ->
+        Feature.fromGeometry(LineString.fromLngLats(seg.map { Point.fromLngLat(it.lng, it.lat) }))
+    }
+    val start = segments.first().first()
+    lineSource.setGeoJson(FeatureCollection.fromFeatures(lineFeatures))
+    startSource.setGeoJson(Feature.fromGeometry(Point.fromLngLat(start.lng, start.lat)))
+
+    style.getLayerAs<LineLayer>(TRAIL_CASING_LAYER)?.setProperties(
+        lineWidth(if (paused) 5.5f else 6.5f),
+        lineOpacity(if (paused) 0.50f else 0.90f),
+    )
+    style.getLayerAs<LineLayer>(TRAIL_SOLID_LAYER)?.setProperties(
+        lineColor(color),
+        visibility(if (paused) NONE else VISIBLE),
+    )
+    style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(
+        lineColor(color),
+        visibility(if (paused) VISIBLE else NONE),
+    )
+    style.getLayerAs<CircleLayer>(TRAIL_START_LAYER)?.setProperties(
+        circleStrokeColor(color),
+        circleOpacity(if (paused) 0.55f else 1.0f),
+        circleStrokeOpacity(if (paused) 0.55f else 1.0f),
     )
 }
 

@@ -41,6 +41,7 @@ data class Member(
     val personId: String? = null, // links phones that are the same person; null if unpaired
     val pairedAtMillis: Long? = null, // when this phone was linked; null for the anchor (rank 0)
     val sharingLabel: String? = null, // optional label from the sharing reminder that turned sharing on
+    val trail: List<TrailPoint> = emptyList(), // 8-hour GPS breadcrumb trail, see Trail
 )
 
 // Everything the app knows about "my family": what's saved on this phone, and what's in Firebase.
@@ -369,6 +370,7 @@ object Family {
                 .putBoolean("sharing", true)
                 .putBoolean("sharingOffByPhone", false)
                 .apply()
+            TrailStore.clear(context)
         } finally {
             leaving = false
         }
@@ -420,13 +422,15 @@ object Family {
         Log.i("Mogar", "member record written back whole (was ${if (mine?.exists() == true) "thin" else "gone"})")
     }
 
-    // Overwrites my latest location. Nothing older is kept.
+    // Overwrites my latest location and piggybacks the rolling 8-hour trail onto the same write.
     fun sendLocation(context: Context, location: Location) {
         if (!isSharing(context)) return
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        TrailStore.record(context, location)
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val trail = TrailStore.encoded(context)
         db.collection("families").document(code).collection("members").document(uid).stampSet(
             mapOf(
                 "name" to savedName(context),
@@ -435,6 +439,7 @@ object Family {
                 "battery" to battery,
                 "sharing" to true,
                 "updatedAt" to FieldValue.serverTimestamp(),
+                "trail" to (trail ?: FieldValue.delete()),
                 // Only with consent (see Consent). Left out entirely otherwise; the merge below
                 // means leaving it out never overwrites, so a "no" is cleared by clearDiagnostics.
             ) + if (Consent.allowed(context)) mapOf("diag" to Diagnostics.snapshot(context)) else emptyMap(),
@@ -479,6 +484,7 @@ object Family {
                         personId = doc.getString("personId"),
                         pairedAtMillis = doc.getTimestamp("pairedAt")?.toDate()?.time,
                         sharingLabel = doc.getString("sharingLabel")?.trim()?.ifBlank { null },
+                        trail = Trail.decode(doc.getString("trail")),
                     )
                 }
                 onChange(members)

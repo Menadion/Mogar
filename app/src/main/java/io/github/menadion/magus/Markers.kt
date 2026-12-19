@@ -26,6 +26,7 @@ object Markers {
     enum class State { YOU, SHARING, PAUSED, QUIET, WAITING }
 
     private const val PRIMARY = 0xFF2F55C4.toInt()
+    internal const val YOU_COLOR = PRIMARY
     private const val FAMILY_GREEN = 0xFF26803F.toInt()
     private const val PAUSED_GREY = 0xFF6E7482.toInt()
     private const val ON_SURFACE = 0xFF1A1B20.toInt()
