@@ -16,11 +16,12 @@ class ProfileMembersTest {
     private fun phone(
         uid: String, person: String?, pairedAt: Long? = null, sharing: Boolean = true,
         battery: Int = 50, seenAgoMin: Int = 1, placed: Boolean = true,
+        trail: List<TrailPoint> = emptyList(),
     ) = Member(
         uid, "name-$uid",
         lat = if (placed) 14.0 + uid.length else null, lng = if (placed) 121.0 else null,
         battery = battery, updatedAtMillis = now - seenAgoMin * 60_000L, sharing = sharing,
-        personId = person, pairedAtMillis = pairedAt,
+        personId = person, pairedAtMillis = pairedAt, trail = trail,
     )
 
     @Test fun anUnpairedMemberPassesThroughUntouched() {
@@ -58,6 +59,19 @@ class ProfileMembersTest {
         val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
         assertEquals(second.lat, stood.lat)
         assertEquals(70, stood.battery)
+    }
+
+    // The trail is drawn joined to the dot, so it has to come from the same phone.
+    @Test fun theTrailComesFromThePhoneTheDotFollows() {
+        val homeTrail = listOf(TrailPoint(14.0, 121.0, now - 20 * 60_000L))
+        val outTrail = listOf(TrailPoint(15.0, 121.0, now - 10 * 60_000L), TrailPoint(16.0, 121.0, now - 60_000L))
+        val anchor = phone("a", person = "p", battery = 30, trail = homeTrail)
+        val second = phone("bb", person = "p", pairedAt = 10, battery = 70, trail = outTrail)
+        assertEquals(outTrail, profileMembers(listOf(anchor, second), myPersonId = null).single().trail)
+
+        // A followed phone with no trail yet shows none, not the other phone's.
+        val noTrail = phone("bb", person = "p", pairedAt = 10, battery = 70)
+        assertEquals(emptyList<TrailPoint>(), profileMembers(listOf(anchor, noTrail), myPersonId = null).single().trail)
     }
 
     @Test fun withNobodySharingTheMostRecentlySeenStandsAndReadsPaused() {

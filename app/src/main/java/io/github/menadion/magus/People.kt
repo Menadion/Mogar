@@ -101,7 +101,7 @@ fun groupPeople(people: List<Person>): List<PersonGroup> {
 }
 
 // One entry per profile for the map: the anchor's identity (uid, name, photo, number) carrying the
-// position, battery and sharing state of whichever of that profile's phones the dot follows. M's rule
+// position, trail, battery and sharing state of whichever of that profile's phones the dot follows. M's rule
 // (2026-10-26): a phone with location on beats one with it off, then higher battery wins among those
 // that are on. With none on, the one seen most recently stands in and the entry reads paused. An
 // unpaired member passes through untouched. Phones sharing myPersonId are me on my other phone: my own
@@ -125,6 +125,7 @@ fun profileMembers(members: List<Member>, myPersonId: String?): List<Member> {
             updatedAtMillis = stand.updatedAtMillis,
             sharing = stand.sharing,
             sharingLabel = stand.sharingLabel,
+            trail = stand.trail,
         )
     }
 }
