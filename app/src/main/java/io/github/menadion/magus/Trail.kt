@@ -15,21 +15,34 @@ data class TrailPoint(
     val timeMillis: Long,
 )
 
-// Pure logic for Mogar's 8-hour GPS breadcrumb trail (M's rulings, 2026-12-19):
-//   - Records GPS fixes while sharing is on, filtering indoor drift (<= 50 m accuracy, >= 30 m move).
-//   - Keeps a rolling 8-hour window, capped at 240 points by thinning the older half so long trips
-//     (e.g. an 8-hour commute or sea voyage) stay complete end-to-end instead of losing their start.
+// Pure logic for Mogar's 8-hour GPS breadcrumb trail (M's rulings, 2026-12-19 & 2026-12-23):
+//   - Records GPS fixes while sharing is on, filtering blurry fixes (<= 25 m accuracy, move >= max(30 m, 1.5 * accuracy)),
+//     impossible-speed teleports (> 55 m/s within a segment), and single-point boomerang spikes.
+//   - Keeps a rolling 8-hour window, capped at 240 points by dropping the most-collinear interior
+//     points first (preserving corners and never creating a fake > 30-minute gap on straight roads).
 //   - Splits into separate line segments across gaps longer than 30 minutes (e.g. sharing paused
 //     and resumed elsewhere) so no straight line jumps across town.
+//   - Softens small draw-time wobbles (bevel capped at 15 m so intersections stay on the road)
+//     and computes minute-based fade stops (faint older tail -> solid bright live dot).
 //   - Encodes into a compact delta string ("v1:latE5,lngE5,tSec;dLat,dLng,dT;...") that rides on
 //     the member's existing Firestore record (~2-4 KB at cap, zero extra writes, no rules change).
 object Trail {
     const val WINDOW_MS = 8L * 60 * 60 * 1000
     const val MAX_POINTS = 240
     const val MIN_MOVE_METERS = 30.0
-    const val MAX_ACCURACY_METERS = 50.0
+    const val MAX_ACCURACY_METERS = 25.0
+    const val ACCURACY_MOVE_MULTIPLIER = 1.5
+    const val MAX_SPEED_MPS = 55.0 // ~198 km/h; rejects instant GPS/cell teleports within a segment
+    const val SPIKE_MIN_LEG_METERS = 50.0
+    const val SPIKE_DETOUR_RATIO = 3.0 // out + back >= 3x direct distance = razor-sharp needle spike
+    const val SPIKE_WINDOW_MS = 3L * 60 * 1000 // never touch slow real out-and-back errands
     const val SEGMENT_GAP_MS = 30L * 60 * 1000
     const val CONNECT_DOT_MIN_METERS = 5.0
+    const val MAX_SMOOTH_OFFSET_METERS = 15.0
+    const val FADE_MIN_SPAN_MINUTES = 5.0
+    const val FADE_MAX_SPAN_MINUTES = 60.0
+    const val FADE_MIN_ALPHA = 0.22
+    const val FADE_MAX_ALPHA = 0.95
 
     private const val PREFIX = "v1:"
     private const val EARTH_RADIUS_M = 6_371_000.0
@@ -44,14 +57,72 @@ object Trail {
         return 2 * EARTH_RADIUS_M * atan2(sqrt(a), sqrt(1 - a))
     }
 
+    // Approximate perpendicular distance (in metres) from point p to the straight segment a -> b.
+    private fun perpendicularDistanceMeters(p: TrailPoint, a: TrailPoint, b: TrailPoint): Double {
+        val cosLat = cos(Math.toRadians((a.lat + b.lat) * 0.5))
+        val metersPerDegLat = 111_320.0
+        val metersPerDegLng = 111_320.0 * cosLat
+        val ax = 0.0
+        val ay = 0.0
+        val bx = (b.lng - a.lng) * metersPerDegLng
+        val by = (b.lat - a.lat) * metersPerDegLat
+        val px = (p.lng - a.lng) * metersPerDegLng
+        val py = (p.lat - a.lat) * metersPerDegLat
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        if (lenSq <= 1e-6) return sqrt(px * px + py * py)
+        val t = ((px * dx + py * dy) / lenSq).coerceIn(0.0, 1.0)
+        val projX = t * dx
+        val projY = t * dy
+        return sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY))
+    }
+
     // Drops points outside the rolling 8-hour window relative to nowMillis.
     fun prune(points: List<TrailPoint>, nowMillis: Long): List<TrailPoint> {
         val cutoff = nowMillis - WINDOW_MS
         return points.filter { it.timeMillis >= cutoff }
     }
 
-    // Appends a fix if it is valid, accurate enough, in order, and far enough from the last point.
-    // Returns the updated (pruned and thinned) list.
+    // Strips single-point "needle" spikes (and alternating left-right zigzags) where a point shoots
+    // >= 50 m off-path and the very next fix snaps back within 3 minutes. Leaves real corners and
+    // slower out-and-back trips untouched.
+    fun removeSpikes(points: List<TrailPoint>): List<TrailPoint> {
+        if (points.size < 3) return points
+        val out = points.toMutableList()
+        var changed = true
+        while (changed && out.size >= 3) {
+            changed = false
+            var i = 1
+            while (i < out.size - 1) {
+                val a = out[i - 1]
+                val b = out[i]
+                val c = out[i + 1]
+                val withinSegment =
+                    (b.timeMillis - a.timeMillis <= SEGMENT_GAP_MS) &&
+                        (c.timeMillis - b.timeMillis <= SEGMENT_GAP_MS) &&
+                        (c.timeMillis - a.timeMillis <= SPIKE_WINDOW_MS)
+                if (withinSegment) {
+                    val dAB = distanceMeters(a.lat, a.lng, b.lat, b.lng)
+                    val dBC = distanceMeters(b.lat, b.lng, c.lat, c.lng)
+                    val dAC = distanceMeters(a.lat, a.lng, c.lat, c.lng)
+                    if (dAB >= SPIKE_MIN_LEG_METERS &&
+                        dBC >= SPIKE_MIN_LEG_METERS &&
+                        (dAB + dBC) >= SPIKE_DETOUR_RATIO * maxOf(dAC, 1.0)
+                    ) {
+                        out.removeAt(i)
+                        changed = true
+                        continue
+                    }
+                }
+                i++
+            }
+        }
+        return out
+    }
+
+    // Appends a fix if it is valid, accurate enough, in order, far enough from the last point, and
+    // physically reachable. Strips any single-point spike exposed by the new fix, then trims to cap.
     fun append(
         existing: List<TrailPoint>,
         lat: Double,
@@ -68,35 +139,61 @@ object Trail {
         val last = pruned.lastOrNull()
         if (last != null) {
             if (timeMillis < last.timeMillis) return pruned
-            if (distanceMeters(last.lat, last.lng, lat, lng) < MIN_MOVE_METERS) return pruned
+            val dist = distanceMeters(last.lat, last.lng, lat, lng)
+            val minMove = if (accuracyMeters != null) {
+                maxOf(MIN_MOVE_METERS, accuracyMeters.toDouble() * ACCURACY_MOVE_MULTIPLIER)
+            } else {
+                MIN_MOVE_METERS
+            }
+            if (dist < minMove) return pruned
+            val dtMs = timeMillis - last.timeMillis
+            if (dtMs <= SEGMENT_GAP_MS) {
+                val dtSec = maxOf(dtMs / 1000.0, 1.0)
+                if (dist / dtSec > MAX_SPEED_MPS) return pruned
+            }
         }
 
-        val next = pruned + TrailPoint(lat, lng, timeMillis)
-        return if (next.size > MAX_POINTS) thin(next, MAX_POINTS) else next
+        val cleaned = removeSpikes(pruned + TrailPoint(lat, lng, timeMillis))
+        return if (cleaned.size > MAX_POINTS) thin(cleaned, MAX_POINTS) else cleaned
     }
 
-    // Reduces a list past maxPoints by dropping every second interior point in the older half,
-    // keeping the earliest point (so the 8-hour start survives) and the entire newer half intact.
+    // Reduces a list past maxPoints by removing the most-collinear interior point first (so corners
+    // stay sharp and straight roads collapse), while never merging across a > 30-minute gap and
+    // never dropping a point if doing so would create a fake > 30-minute gap on a straight road.
     fun thin(points: List<TrailPoint>, maxPoints: Int = MAX_POINTS): List<TrailPoint> {
-        var current = points
-        while (current.size > maxPoints) {
-            val split = current.size / 2
-            val thinned = ArrayList<TrailPoint>(current.size - split / 2)
-            for (i in 0 until split) {
-                if (i == 0 || i % 2 == 0) thinned.add(current[i])
+        if (points.size <= maxPoints) return points
+        val out = points.toMutableList()
+        while (out.size > maxPoints) {
+            var bestIdx = -1
+            var bestErr = Double.POSITIVE_INFINITY
+            for (i in 1 until out.size - 1) {
+                val prev = out[i - 1]
+                val curr = out[i]
+                val next = out[i + 1]
+                // Never drop a segment endpoint or bridge a gap past SEGMENT_GAP_MS.
+                if (curr.timeMillis - prev.timeMillis > SEGMENT_GAP_MS) continue
+                if (next.timeMillis - curr.timeMillis > SEGMENT_GAP_MS) continue
+                if (next.timeMillis - prev.timeMillis > SEGMENT_GAP_MS) continue
+                val err = perpendicularDistanceMeters(curr, prev, next)
+                if (err < bestErr) {
+                    bestErr = err
+                    bestIdx = i
+                }
             }
-            for (i in split until current.size) {
-                thinned.add(current[i])
+            if (bestIdx == -1) {
+                // Fallback if every remaining point sits right on a 30-minute spacing boundary:
+                // drop the oldest interior point that won't break the start or end.
+                out.removeAt(1)
+            } else {
+                out.removeAt(bestIdx)
             }
-            if (thinned.size >= current.size) return current.takeLast(maxPoints)
-            current = thinned
         }
-        return current
+        return out
     }
 
     // Splits a member's trail into drawable line segments (each >= 2 points) within the 8-hour
-    // window. If liveLat/liveLng is supplied (the member's current dot) and recent relative to the
-    // last trail point, extends the final segment to meet the dot so the line doesn't stop short.
+    // window. Strips any single-point spikes before drawing, and if liveLat/liveLng is supplied and
+    // recent relative to the last trail point, extends the final segment to meet the live dot.
     fun segments(
         points: List<TrailPoint>,
         nowMillis: Long,
@@ -104,7 +201,7 @@ object Trail {
         liveLng: Double? = null,
         liveTimeMillis: Long? = null,
     ): List<List<TrailPoint>> {
-        val fresh = prune(points, nowMillis)
+        val fresh = removeSpikes(prune(points, nowMillis))
         if (fresh.isEmpty()) return emptyList()
 
         val withLive = if (
@@ -135,6 +232,81 @@ object Trail {
         }
         if (current.size >= 2) result.add(current)
         return result
+    }
+
+    // Draw-time smoothing (M's pick H, 2026-12-23): gently rounds sharp micro-wiggles using a
+    // capped corner bevel (<= 15 m from each vertex) while keeping start/end pinned and keeping
+    // long road legs on the street. Never mutates stored trail data.
+    fun smooth(segment: List<TrailPoint>): List<TrailPoint> {
+        if (segment.size < 3) return segment
+        val out = ArrayList<TrailPoint>(segment.size * 2)
+        out.add(segment.first())
+        for (i in 1 until segment.size - 1) {
+            val prev = segment[i - 1]
+            val curr = segment[i]
+            val next = segment[i + 1]
+            val dIn = distanceMeters(prev.lat, prev.lng, curr.lat, curr.lng)
+            val dOut = distanceMeters(curr.lat, curr.lng, next.lat, next.lng)
+            if (dIn < 1.0 || dOut < 1.0) {
+                out.add(curr)
+                continue
+            }
+            val fracIn = minOf(0.25, MAX_SMOOTH_OFFSET_METERS / dIn)
+            val fracOut = minOf(0.25, MAX_SMOOTH_OFFSET_METERS / dOut)
+            val before = TrailPoint(
+                lat = curr.lat + (prev.lat - curr.lat) * fracIn,
+                lng = curr.lng + (prev.lng - curr.lng) * fracIn,
+                timeMillis = curr.timeMillis + ((prev.timeMillis - curr.timeMillis) * fracIn).roundToLong(),
+            )
+            val after = TrailPoint(
+                lat = curr.lat + (next.lat - curr.lat) * fracOut,
+                lng = curr.lng + (next.lng - curr.lng) * fracOut,
+                timeMillis = curr.timeMillis + ((next.timeMillis - curr.timeMillis) * fracOut).roundToLong(),
+            )
+            out.add(before)
+            out.add(after)
+        }
+        out.add(segment.last())
+        return out
+    }
+
+    // Minute-based fade stops along a drawn segment (M's pick F, 2026-12-23: "live dot by minutes
+    // not hours"). Returns strictly increasing (lineProgress, alpha) pairs for MapLibre's
+    // lineGradient, fading over the segment's recent minutes (clamped to 5..60 min) so both a
+    // short 15-minute trip and a multi-hour trip ramp visibly from faint tail to bright live dot.
+    fun fadeStops(segment: List<TrailPoint>, nowMillis: Long): List<Pair<Double, Double>> {
+        val fractions = listOf(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+        if (segment.size < 2) {
+            return fractions.map { it to FADE_MAX_ALPHA }
+        }
+        val cumDist = DoubleArray(segment.size)
+        for (i in 1 until segment.size) {
+            cumDist[i] = cumDist[i - 1] + distanceMeters(
+                segment[i - 1].lat, segment[i - 1].lng,
+                segment[i].lat, segment[i].lng,
+            )
+        }
+        val totalDist = cumDist.last()
+        val endTime = maxOf(nowMillis, segment.last().timeMillis)
+        val oldestAgeMin = maxOf(0.0, (endTime - segment.first().timeMillis) / 60_000.0)
+        val fadeSpanMin = oldestAgeMin.coerceIn(FADE_MIN_SPAN_MINUTES, FADE_MAX_SPAN_MINUTES)
+
+        return fractions.map { frac ->
+            val tAtFrac = if (totalDist <= 1e-3) {
+                segment.first().timeMillis + ((segment.last().timeMillis - segment.first().timeMillis) * frac).roundToLong()
+            } else {
+                val target = totalDist * frac
+                var idx = 1
+                while (idx < cumDist.size - 1 && cumDist[idx] < target) idx++
+                val segLen = cumDist[idx] - cumDist[idx - 1]
+                val local = if (segLen <= 1e-6) 0.0 else ((target - cumDist[idx - 1]) / segLen).coerceIn(0.0, 1.0)
+                segment[idx - 1].timeMillis + ((segment[idx].timeMillis - segment[idx - 1].timeMillis) * local).roundToLong()
+            }
+            val ageMin = maxOf(0.0, (endTime - tAtFrac) / 60_000.0)
+            val recency = (1.0 - (ageMin / fadeSpanMin)).coerceIn(0.0, 1.0)
+            val alpha = FADE_MIN_ALPHA + (FADE_MAX_ALPHA - FADE_MIN_ALPHA) * recency
+            frac to alpha
+        }
     }
 
     // Encodes points into a compact delta string ("v1:latE5,lngE5,tSec;dLat,dLng,dT;...").

@@ -27,12 +27,13 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.firebase.firestore.ListenerRegistration
 
-// Upload to Firebase every 5 minutes, even with the app closed (M's call, 2026-12-19: keep 5-min
-// background upload while sampling GPS locally every 30 s so the trail traces real streets with
-// zero extra Firestore writes).
+// Upload to Firebase every 5 minutes, even with the app closed (M's call, 2026-12-19 & 2026-12-23:
+// keep 5-min background upload while sampling GPS locally every 15 s so the trail follows real
+// road corners with zero extra Firestore writes; no distance filter on the request so stationary
+// heartbeats keep the green dot alive).
 private const val SHARE_EVERY_MS = 5 * 60_000L
-private const val SAMPLE_EVERY_MS = 30_000L
-private const val MIN_SAMPLE_MS = 15_000L
+private const val SAMPLE_EVERY_MS = 15_000L
+private const val MIN_SAMPLE_MS = 10_000L
 
 // The "sharing stopped, open Mogar" notice, its own channel so it can make a sound.
 private const val STOPPED_CHANNEL_ID = "stopped"

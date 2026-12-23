@@ -6,8 +6,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// Pins Trail's 8-hour window, drift filtering, older-half thinning, gap splitting, and compact
-// delta wire format (M's rulings, 2026-12-19).
+// Pins Trail's 8-hour window, accuracy/drift filtering, teleport and spike stripping,
+// corner-preserving thinning, draw-time smoothing, minute fade stops, gap splitting, and compact
+// delta wire format (M's rulings, 2026-12-19 & 2026-12-23).
 class TrailTest {
     private val min = 60_000L
     private val hour = 60 * min
@@ -19,11 +20,11 @@ class TrailTest {
 
     @Test fun rejectsCoarseAccuracyAndIndoorDrift() {
         var pts = emptyList<TrailPoint>()
-        // Coarse (> 50 m) rejected.
-        pts = Trail.append(pts, lat0, lng0, baseTime, accuracyMeters = 80f)
+        // Blurry (> 25 m) rejected.
+        pts = Trail.append(pts, lat0, lng0, baseTime, accuracyMeters = 35f)
         assertEquals(0, pts.size)
 
-        // First good fix accepted (<= 50 m).
+        // First good fix accepted (<= 25 m).
         pts = Trail.append(pts, lat0, lng0, baseTime + 10_000L, accuracyMeters = 12f)
         assertEquals(1, pts.size)
 
@@ -31,9 +32,56 @@ class TrailTest {
         pts = Trail.append(pts, lat0 + 0.0001, lng0, baseTime + 40_000L, accuracyMeters = 8f)
         assertEquals(1, pts.size)
 
-        // ~55 m move (>= 30 m) accepted.
+        // ~33 m move with 24 m accuracy (< 1.5 * 24 = 36 m) rejected as accuracy-bounded drift.
+        pts = Trail.append(pts, lat0 + 0.0003, lng0, baseTime + 55_000L, accuracyMeters = 24f)
+        assertEquals(1, pts.size)
+
+        // ~55 m move (>= max(30, 1.5 * 10)) accepted.
         pts = Trail.append(pts, lat0 + 0.0005, lng0, baseTime + 70_000L, accuracyMeters = 10f)
         assertEquals(2, pts.size)
+    }
+
+    @Test fun rejectsImpossibleSpeedTeleportsWithinSegmentButAllowsAfterGap() {
+        var pts = Trail.append(emptyList(), lat0, lng0, baseTime, accuracyMeters = 8f)
+        // 1.1 km jump in 5 seconds (~222 m/s > 55 m/s) rejected as teleport.
+        pts = Trail.append(pts, lat0 + 0.01, lng0, baseTime + 5_000L, accuracyMeters = 8f)
+        assertEquals(1, pts.size)
+
+        // Normal driving: 220 m in 15 seconds (~14.7 m/s) accepted.
+        pts = Trail.append(pts, lat0 + 0.002, lng0, baseTime + 15_000L, accuracyMeters = 8f)
+        assertEquals(2, pts.size)
+
+        // After a > 30-minute gap, a distant location starts a fresh segment cleanly.
+        pts = Trail.append(pts, lat0 + 1.0, lng0, baseTime + 45 * min, accuracyMeters = 8f)
+        assertEquals(3, pts.size)
+    }
+
+    @Test fun stripsSinglePointNeedlesAndAlternatingZigzagsWithoutDroppingCorners() {
+        // Southward travel with a single giant northward needle spike (like Mindanao Tire).
+        var pts = emptyList<TrailPoint>()
+        pts = Trail.append(pts, lat0, lng0, baseTime, 8f)
+        pts = Trail.append(pts, lat0 - 0.0010, lng0, baseTime + 15_000L, 8f)
+        // Spike shoots ~250 m north in 15 s (16.7 m/s passes speed check, caught once next fix snaps back).
+        pts = Trail.append(pts, lat0 + 0.0012, lng0, baseTime + 30_000L, 8f)
+        pts = Trail.append(pts, lat0 - 0.0018, lng0, baseTime + 45_000L, 8f)
+        assertEquals(3, pts.size)
+        assertTrue("northward spike dropped", pts.none { it.lat > lat0 + 0.0005 })
+
+        // Real 90-degree street corner is preserved.
+        val corner = listOf(
+            TrailPoint(lat0, lng0, baseTime),
+            TrailPoint(lat0 + 0.001, lng0, baseTime + 15_000L),
+            TrailPoint(lat0 + 0.001, lng0 + 0.001, baseTime + 30_000L),
+        )
+        assertEquals(corner, Trail.removeSpikes(corner))
+
+        // Slow 5-minute out-and-back errand (> 3 min window) is preserved.
+        val errand = listOf(
+            TrailPoint(lat0, lng0, baseTime),
+            TrailPoint(lat0 + 0.002, lng0, baseTime + 3 * min),
+            TrailPoint(lat0 + 0.0001, lng0, baseTime + 6 * min),
+        )
+        assertEquals(errand, Trail.removeSpikes(errand))
     }
 
     @Test fun rejectsInvalidAndOutOfOrderFixes() {
@@ -56,24 +104,67 @@ class TrailTest {
         assertEquals(listOf(exactEdge, recent), pruned)
     }
 
-    @Test fun thinsOlderHalfOverLongEightHourTrip() {
-        // Simulate 8 hours of steady motion at 30-second intervals (960 points -> ~240 km voyage).
+    @Test fun thinsStraightSectionsFirstWhilePreservingCornersAndGapContinuity() {
+        // Simulate 8 hours at 15-second steps with a sharp 90-degree turn right in the middle.
         var pts = emptyList<TrailPoint>()
         val start = baseTime
-        val steps = 960
-        for (i in 0 until steps) {
-            val t = start + i * 30_000L
-            pts = Trail.append(pts, lat0 + i * 0.002, lng0 + i * 0.001, t, accuracyMeters = 8f, nowMillis = t)
+        val total = 480 // 2 hours at 15 s -> exceeds 240 cap
+        val turnAt = total / 2
+        var cornerPoint: TrailPoint? = null
+        for (i in 0 until total) {
+            val t = start + i * 15_000L
+            val lat = if (i <= turnAt) lat0 + i * 0.0005 else lat0 + turnAt * 0.0005
+            val lng = if (i <= turnAt) lng0 else lng0 + (i - turnAt) * 0.0005
+            if (i == turnAt) cornerPoint = TrailPoint(lat, lng, t)
+            pts = Trail.append(pts, lat, lng, t, accuracyMeters = 8f, nowMillis = t)
         }
-        assertTrue("capped at MAX_POINTS", pts.size <= Trail.MAX_POINTS)
-        assertTrue("keeps meaningful density", pts.size >= Trail.MAX_POINTS / 2)
-        // Earliest point survives thinning so the start of the 8-hour trip is not chopped off.
+        assertEquals(Trail.MAX_POINTS, pts.size)
         assertEquals(start, pts.first().timeMillis)
-        // Latest point is the final fix.
-        assertEquals(start + (steps - 1) * 30_000L, pts.last().timeMillis)
-        // Newest fixes stay at full 30-second spacing (untouched by older-half thinning).
-        val lastGap = pts[pts.size - 1].timeMillis - pts[pts.size - 2].timeMillis
-        assertEquals(30_000L, lastGap)
+        assertEquals(start + (total - 1) * 15_000L, pts.last().timeMillis)
+        assertTrue("sharp corner survives thinning", pts.contains(cornerPoint))
+        // Thinning never creates a fake > 30-minute gap on a continuous straight highway.
+        for (i in 1 until pts.size) {
+            assertTrue(
+                "gap stayed <= 30 min",
+                pts[i].timeMillis - pts[i - 1].timeMillis <= Trail.SEGMENT_GAP_MS,
+            )
+        }
+    }
+
+    @Test fun smoothsMicroWigglesWhileKeepingEndpointsAndLongIntersectionsTight() {
+        val raw = listOf(
+            TrailPoint(lat0, lng0, baseTime),
+            TrailPoint(lat0 + 0.004, lng0, baseTime + 30_000L), // ~444 m leg
+            TrailPoint(lat0 + 0.004, lng0 + 0.004, baseTime + 60_000L), // ~430 m leg
+        )
+        val smoothed = Trail.smooth(raw)
+        assertEquals(raw.first(), smoothed.first())
+        assertEquals(raw.last(), smoothed.last())
+        assertEquals(4, smoothed.size)
+        // Bevel points stay within MAX_SMOOTH_OFFSET_METERS (~15 m) of the true intersection.
+        val corner = raw[1]
+        assertTrue(Trail.distanceMeters(corner.lat, corner.lng, smoothed[1].lat, smoothed[1].lng) <= 15.5)
+        assertTrue(Trail.distanceMeters(corner.lat, corner.lng, smoothed[2].lat, smoothed[2].lng) <= 15.5)
+    }
+
+    @Test fun fadeStopsRampByMinutesTowardLiveDot() {
+        // 20-minute trip: tail fades cleanly even though trip is much shorter than 8 hours.
+        val seg = listOf(
+            TrailPoint(lat0, lng0, baseTime - 20 * min),
+            TrailPoint(lat0 + 0.002, lng0, baseTime - 10 * min),
+            TrailPoint(lat0 + 0.004, lng0, baseTime),
+        )
+        val stops = Trail.fadeStops(seg, nowMillis = baseTime)
+        assertEquals(6, stops.size)
+        // Strictly increasing progress in [0.0, 1.0].
+        for (i in 1 until stops.size) {
+            assertTrue(stops[i].first > stops[i - 1].first)
+        }
+        assertEquals(Trail.FADE_MIN_ALPHA, stops.first().second, 0.01)
+        assertEquals(Trail.FADE_MAX_ALPHA, stops.last().second, 0.01)
+        // Midpoint (10 min old) sits halfway between faint and bright.
+        val midAlpha = stops[3].second // 0.6 progress -> 8 min old -> brighter than 0.5
+        assertTrue(midAlpha > stops.first().second && midAlpha < stops.last().second)
     }
 
     @Test fun splitsSegmentsAcrossGapsOverThirtyMinutes() {

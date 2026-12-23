@@ -423,11 +423,13 @@ object Family {
     }
 
     // Overwrites my latest location and piggybacks the rolling 8-hour trail onto the same write.
-    fun sendLocation(context: Context, location: Location) {
+    // recordTrail is false when the map screen uploads while ShareService is already recording,
+    // so MapLibre's raw LocationManager feed never interleaves with Google Fused GPS fixes.
+    fun sendLocation(context: Context, location: Location, recordTrail: Boolean = true) {
         if (!isSharing(context)) return
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
-        TrailStore.record(context, location)
+        if (recordTrail) TrailStore.record(context, location)
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val trail = TrailStore.encoded(context)

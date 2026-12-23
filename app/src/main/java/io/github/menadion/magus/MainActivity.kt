@@ -126,6 +126,11 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression.get
+import org.maplibre.android.style.expressions.Expression.interpolate
+import org.maplibre.android.style.expressions.Expression.lineProgress
+import org.maplibre.android.style.expressions.Expression.linear
+import org.maplibre.android.style.expressions.Expression.rgba
+import org.maplibre.android.style.expressions.Expression.stop
 import org.maplibre.android.style.layers.Property.ICON_ANCHOR_CENTER
 import org.maplibre.android.style.layers.Property.LINE_CAP_BUTT
 import org.maplibre.android.style.layers.Property.LINE_CAP_ROUND
@@ -145,6 +150,7 @@ import org.maplibre.android.style.layers.PropertyFactory.iconImage
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
+import org.maplibre.android.style.layers.PropertyFactory.lineGradient
 import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
@@ -154,6 +160,7 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
@@ -179,7 +186,10 @@ private const val SEND_EVERY_MS = 60_000L
 private const val FAMILY_SOURCE = "family"
 private const val ME_SOURCE = "me"
 private const val TRAIL_SOURCE = "trail"
+private const val TRAIL_OLDER_SOURCE = "trail-older"
 private const val TRAIL_START_SOURCE = "trail-start"
+private const val TRAIL_OLDER_CASING_LAYER = "trail-older-casing"
+private const val TRAIL_OLDER_SOLID_LAYER = "trail-older-solid"
 private const val TRAIL_CASING_LAYER = "trail-casing"
 private const val TRAIL_SOLID_LAYER = "trail-solid"
 private const val TRAIL_DASHED_LAYER = "trail-dashed"
@@ -1414,15 +1424,19 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
     component.renderMode = RenderMode.NORMAL
 
     var lastSent = 0L
-    fun maybeSend(location: Location) {
+    fun maybeSend(location: Location, isCached: Boolean = false) {
         onLocation(location)
         val sharingNow = Family.isSharing(context)
-        if (sharingNow) TrailStore.record(context, location)
+        // Only record to TrailStore from the map screen if ShareService isn't already running
+        // (and never from a stale cached lastKnownLocation), so raw cell/Wi-Fi fixes never
+        // interleave with ShareService's Fused GPS stream (M's pick A, 2026-12-23).
+        val shouldRecordTrail = !isCached && !ShareService.isRunning
+        if (sharingNow && shouldRecordTrail) TrailStore.record(context, location)
         drawMe(context, style, location, sharingNow, hidden(), selected())
         val now = SystemClock.elapsedRealtime()
         if (lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
             lastSent = now
-            Family.sendLocation(context, location)
+            Family.sendLocation(context, location, recordTrail = shouldRecordTrail)
         }
     }
 
@@ -1440,7 +1454,7 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
 
         override fun onLocationCameraTransitionCanceled(cameraMode: Int) {}
     })
-    known?.let { maybeSend(it) }
+    known?.let { maybeSend(it, isCached = true) }
 
     val engine = component.locationEngine ?: return {}
     val onFix = object : LocationEngineCallback<LocationEngineResult> {
@@ -1641,8 +1655,37 @@ private fun removeRain(style: Style) {
 // Pictures keep their size at every zoom and never hide each other. The selected member's trail
 // sits right underneath the dots so pins and name tags stay legible.
 private fun addFamilyLayers(style: Style) {
-    style.addSource(GeoJsonSource(TRAIL_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    // Older segments (before a > 30 min gap) and paused dashed trails sit on a standard source;
+    // the active live segment sits on a lineMetrics source so lineGradient can fade old -> recent.
+    style.addSource(GeoJsonSource(TRAIL_OLDER_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addSource(
+        GeoJsonSource(
+            TRAIL_SOURCE,
+            FeatureCollection.fromFeatures(emptyList()),
+            GeoJsonOptions().withLineMetrics(true),
+        )
+    )
     style.addSource(GeoJsonSource(TRAIL_START_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addLayer(
+        LineLayer(TRAIL_OLDER_CASING_LAYER, TRAIL_OLDER_SOURCE).withProperties(
+            lineColor(android.graphics.Color.WHITE),
+            lineWidth(5.5f),
+            lineOpacity(0.25f),
+            lineCap(LINE_CAP_ROUND),
+            lineJoin(LINE_JOIN_ROUND),
+            visibility(NONE),
+        )
+    )
+    style.addLayer(
+        LineLayer(TRAIL_OLDER_SOLID_LAYER, TRAIL_OLDER_SOURCE).withProperties(
+            lineColor(Markers.YOU_COLOR),
+            lineWidth(4.0f),
+            lineOpacity(Trail.FADE_MIN_ALPHA.toFloat()),
+            lineCap(LINE_CAP_ROUND),
+            lineJoin(LINE_JOIN_ROUND),
+            visibility(NONE),
+        )
+    )
     style.addLayer(
         LineLayer(TRAIL_CASING_LAYER, TRAIL_SOURCE).withProperties(
             lineColor(android.graphics.Color.WHITE),
@@ -1650,20 +1693,21 @@ private fun addFamilyLayers(style: Style) {
             lineOpacity(0.90f),
             lineCap(LINE_CAP_ROUND),
             lineJoin(LINE_JOIN_ROUND),
+            visibility(NONE),
         )
     )
     style.addLayer(
         LineLayer(TRAIL_SOLID_LAYER, TRAIL_SOURCE).withProperties(
             lineColor(Markers.YOU_COLOR),
             lineWidth(4.0f),
-            lineOpacity(0.95f),
+            lineOpacity(1.0f),
             lineCap(LINE_CAP_ROUND),
             lineJoin(LINE_JOIN_ROUND),
             visibility(NONE),
         )
     )
     style.addLayer(
-        LineLayer(TRAIL_DASHED_LAYER, TRAIL_SOURCE).withProperties(
+        LineLayer(TRAIL_DASHED_LAYER, TRAIL_OLDER_SOURCE).withProperties(
             lineColor(Markers.YOU_COLOR),
             lineWidth(3.5f),
             lineOpacity(0.55f),
@@ -1704,9 +1748,9 @@ private fun addFamilyLayers(style: Style) {
     )
 }
 
-// Draws the 8-hour GPS trail for whoever is currently selected (M's rulings, 2026-12-19):
-// solid in their own colour while sharing/quiet, faded and dashed while paused, with a hollow
-// start dot. Clears immediately when no card is open.
+// Draws the 8-hour GPS trail for whoever is currently selected (M's rulings, 2026-12-19 & 12-23):
+// gently smoothed at draw time, fading from faint tail to solid bright live dot by minutes while
+// active, and evenly faded dashed while paused. Clears immediately when no card is open.
 private fun showSelectedTrail(
     context: Context,
     style: Style,
@@ -1719,10 +1763,16 @@ private fun showSelectedTrail(
     myPlace: LatLng?,
 ) {
     val lineSource = style.getSourceAs<GeoJsonSource>(TRAIL_SOURCE) ?: return
+    val olderSource = style.getSourceAs<GeoJsonSource>(TRAIL_OLDER_SOURCE) ?: return
     val startSource = style.getSourceAs<GeoJsonSource>(TRAIL_START_SOURCE) ?: return
+    val empty = FeatureCollection.fromFeatures(emptyList())
     fun clear() {
-        lineSource.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
-        startSource.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+        lineSource.setGeoJson(empty)
+        olderSource.setGeoJson(empty)
+        startSource.setGeoJson(empty)
+        style.getLayerAs<LineLayer>(TRAIL_OLDER_CASING_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_OLDER_SOLID_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_CASING_LAYER)?.setProperties(visibility(NONE))
         style.getLayerAs<LineLayer>(TRAIL_SOLID_LAYER)?.setProperties(visibility(NONE))
         style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(visibility(NONE))
     }
@@ -1767,29 +1817,75 @@ private fun showSelectedTrail(
         return
     }
 
-    val lineFeatures = segments.map { seg ->
+    val smoothed = segments.map { Trail.smooth(it) }
+    fun toFeature(seg: List<TrailPoint>) =
         Feature.fromGeometry(LineString.fromLngLats(seg.map { Point.fromLngLat(it.lng, it.lat) }))
-    }
-    val start = segments.first().first()
-    lineSource.setGeoJson(FeatureCollection.fromFeatures(lineFeatures))
+
+    val start = smoothed.first().first()
     startSource.setGeoJson(Feature.fromGeometry(Point.fromLngLat(start.lng, start.lat)))
 
+    if (paused) {
+        lineSource.setGeoJson(empty)
+        olderSource.setGeoJson(FeatureCollection.fromFeatures(smoothed.map(::toFeature)))
+        style.getLayerAs<LineLayer>(TRAIL_OLDER_CASING_LAYER)?.setProperties(
+            lineWidth(5.5f),
+            lineOpacity(0.50f),
+            visibility(VISIBLE),
+        )
+        style.getLayerAs<LineLayer>(TRAIL_OLDER_SOLID_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_CASING_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_SOLID_LAYER)?.setProperties(visibility(NONE))
+        style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(
+            lineColor(color),
+            visibility(VISIBLE),
+        )
+        style.getLayerAs<CircleLayer>(TRAIL_START_LAYER)?.setProperties(
+            circleStrokeColor(color),
+            circleOpacity(0.55f),
+            circleStrokeOpacity(0.55f),
+        )
+        return
+    }
+
+    val activeSeg = smoothed.last()
+    val olderSegs = smoothed.dropLast(1)
+    lineSource.setGeoJson(FeatureCollection.fromFeatures(listOf(toFeature(activeSeg))))
+    olderSource.setGeoJson(FeatureCollection.fromFeatures(olderSegs.map(::toFeature)))
+
+    val stops = Trail.fadeStops(activeSeg, now)
+    val r = android.graphics.Color.red(color)
+    val g = android.graphics.Color.green(color)
+    val b = android.graphics.Color.blue(color)
+    val colorStops = stops.map { (p, a) -> stop(p, rgba(r, g, b, a)) }.toTypedArray()
+    val casingStops = stops.map { (p, a) -> stop(p, rgba(255, 255, 255, (a * 0.90).coerceIn(0.18, 0.90))) }.toTypedArray()
+
+    style.getLayerAs<LineLayer>(TRAIL_OLDER_CASING_LAYER)?.setProperties(
+        lineWidth(6.5f),
+        lineOpacity(0.22f),
+        visibility(if (olderSegs.isEmpty()) NONE else VISIBLE),
+    )
+    style.getLayerAs<LineLayer>(TRAIL_OLDER_SOLID_LAYER)?.setProperties(
+        lineColor(color),
+        lineOpacity(Trail.FADE_MIN_ALPHA.toFloat()),
+        visibility(if (olderSegs.isEmpty()) NONE else VISIBLE),
+    )
     style.getLayerAs<LineLayer>(TRAIL_CASING_LAYER)?.setProperties(
-        lineWidth(if (paused) 5.5f else 6.5f),
-        lineOpacity(if (paused) 0.50f else 0.90f),
+        lineWidth(6.5f),
+        lineOpacity(1.0f),
+        lineGradient(interpolate(linear(), lineProgress(), *casingStops)),
+        visibility(VISIBLE),
     )
     style.getLayerAs<LineLayer>(TRAIL_SOLID_LAYER)?.setProperties(
-        lineColor(color),
-        visibility(if (paused) NONE else VISIBLE),
+        lineGradient(interpolate(linear(), lineProgress(), *colorStops)),
+        visibility(VISIBLE),
     )
-    style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(
-        lineColor(color),
-        visibility(if (paused) VISIBLE else NONE),
-    )
+    style.getLayerAs<LineLayer>(TRAIL_DASHED_LAYER)?.setProperties(visibility(NONE))
+
+    val startAlpha = if (olderSegs.isNotEmpty()) 0.45f else stops.first().second.toFloat().coerceAtLeast(0.45f)
     style.getLayerAs<CircleLayer>(TRAIL_START_LAYER)?.setProperties(
         circleStrokeColor(color),
-        circleOpacity(if (paused) 0.55f else 1.0f),
-        circleStrokeOpacity(if (paused) 0.55f else 1.0f),
+        circleOpacity(startAlpha),
+        circleStrokeOpacity(startAlpha),
     )
 }
 
