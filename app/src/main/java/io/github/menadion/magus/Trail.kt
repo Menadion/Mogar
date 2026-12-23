@@ -36,6 +36,7 @@ object Trail {
     const val SPIKE_MIN_LEG_METERS = 50.0
     const val SPIKE_DETOUR_RATIO = 3.0 // out + back >= 3x direct distance = razor-sharp needle spike
     const val SPIKE_WINDOW_MS = 3L * 60 * 1000 // never touch slow real out-and-back errands
+    const val SPIKE_SPEED_RATIO = 2.0 // both legs over 2x the speed just around them, or it is a real trip
     const val SEGMENT_GAP_MS = 30L * 60 * 1000
     const val CONNECT_DOT_MIN_METERS = 5.0
     const val MAX_SMOOTH_OFFSET_METERS = 15.0
@@ -85,8 +86,9 @@ object Trail {
     }
 
     // Strips single-point "needle" spikes (and alternating left-right zigzags) where a point shoots
-    // >= 50 m off-path and the very next fix snaps back within 3 minutes. Leaves real corners and
-    // slower out-and-back trips untouched.
+    // >= 50 m off-path and the very next fix snaps back within 3 minutes. Turning round at the end of
+    // a street has that same shape, so both legs must also be far faster than the movement around
+    // them. Leaves real corners and out-and-back trips untouched.
     fun removeSpikes(points: List<TrailPoint>): List<TrailPoint> {
         if (points.size < 3) return points
         val out = points.toMutableList()
@@ -108,7 +110,8 @@ object Trail {
                     val dAC = distanceMeters(a.lat, a.lng, c.lat, c.lng)
                     if (dAB >= SPIKE_MIN_LEG_METERS &&
                         dBC >= SPIKE_MIN_LEG_METERS &&
-                        (dAB + dBC) >= SPIKE_DETOUR_RATIO * maxOf(dAC, 1.0)
+                        (dAB + dBC) >= SPIKE_DETOUR_RATIO * maxOf(dAC, 1.0) &&
+                        outrunsItsSurroundings(out, i)
                     ) {
                         out.removeAt(i)
                         changed = true
@@ -120,6 +123,20 @@ object Trail {
         }
         return out
     }
+
+    // Whether the legs in and out of point i are both faster than SPIKE_SPEED_RATIO times the fastest
+    // of the two legs before them and the two after. With no legs around to compare against, it cannot
+    // tell yet and says no: the next fixes bring them, and removeSpikes looks again on each one.
+    private fun outrunsItsSurroundings(points: List<TrailPoint>, i: Int): Boolean {
+        val around = listOf(i - 3, i - 2, i + 1, i + 2)
+            .filter { it >= 0 && it + 1 < points.size }
+            .maxOfOrNull { legSpeed(points[it], points[it + 1]) } ?: return false
+        return minOf(legSpeed(points[i - 1], points[i]), legSpeed(points[i], points[i + 1])) > SPIKE_SPEED_RATIO * around
+    }
+
+    // Metres per second from one point to the next.
+    private fun legSpeed(from: TrailPoint, to: TrailPoint): Double =
+        distanceMeters(from.lat, from.lng, to.lat, to.lng) / maxOf((to.timeMillis - from.timeMillis) / 1000.0, 1.0)
 
     // Appends a fix if it is valid, accurate enough, in order, far enough from the last point, and
     // physically reachable. Strips any single-point spike exposed by the new fix, then trims to cap.

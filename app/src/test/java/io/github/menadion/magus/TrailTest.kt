@@ -84,6 +84,48 @@ class TrailTest {
         assertEquals(errand, Trail.removeSpikes(errand))
     }
 
+    // Metres east and north of the start point, as a position 15 seconds after the one before it.
+    // Fed through append one by one, as the phone does.
+    private fun drive(vararg metres: Pair<Int, Int>, stopAfter: Int = -1, stopMillis: Long = 0L): List<TrailPoint> {
+        var pts = emptyList<TrailPoint>()
+        var time = baseTime
+        metres.forEachIndexed { i, (east, north) ->
+            pts = Trail.append(pts, lat0 + north / 111_195.0, lng0 + east / 107_600.0, time, 8f)
+            time += 15_000L
+            if (i == stopAfter) time += stopMillis
+        }
+        return pts
+    }
+
+    @Test fun keepsAQuickDriveDownASideStreetAndBack() {
+        // 100 m per fix (24 km/h): up a 300 m side street, straight back, and on down the road.
+        val straightBack = drive(
+            -200 to 0, -100 to 0, 0 to 0,
+            0 to 100, 0 to 200, 0 to 300, 0 to 200, 0 to 100,
+            0 to 0, 100 to 0, 200 to 0,
+        )
+        assertEquals(11, straightBack.size)
+
+        // 120 m per fix (29 km/h) with a one-minute stop at the far end, dropping someone off.
+        val dropOff = drive(
+            -240 to 0, -120 to 0, 0 to 0,
+            0 to 120, 0 to 240, 0 to 360, 0 to 240, 0 to 120,
+            0 to 0, 120 to 0, 240 to 0,
+            stopAfter = 5, stopMillis = min,
+        )
+        assertEquals(11, dropOff.size)
+    }
+
+    @Test fun stillStripsAJumpFarFasterThanTheDrivingAroundIt() {
+        // 80 m per fix along a road, one fix thrown 350 m sideways.
+        val sideways = drive(0 to 0, 80 to 0, 160 to 0, 240 to 350, 320 to 0, 400 to 0)
+        assertEquals(5, sideways.size)
+
+        // Every other fix thrown sideways: each is dropped as the next good one arrives.
+        val zigzag = drive(0 to 0, 80 to 0, 160 to 350, 240 to 0, 320 to 350, 400 to 0, 480 to 350, 560 to 0)
+        assertEquals(5, zigzag.size)
+    }
+
     @Test fun rejectsInvalidAndOutOfOrderFixes() {
         var pts = Trail.append(emptyList(), Double.NaN, lng0, baseTime, 10f)
         assertEquals(0, pts.size)
