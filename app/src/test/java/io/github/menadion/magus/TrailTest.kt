@@ -209,31 +209,30 @@ class TrailTest {
         assertTrue(midAlpha > stops.first().second && midAlpha < stops.last().second)
     }
 
-    @Test fun splitsSegmentsAcrossGapsOverThirtyMinutes() {
+    @Test fun gapsOverThirtyMinutesThatEndFarAwayAreBroken() {
         val pts = listOf(
             TrailPoint(lat0, lng0, baseTime),
             TrailPoint(lat0 + 0.001, lng0, baseTime + 5 * min),
             // 30 min exact stays connected.
             TrailPoint(lat0 + 0.002, lng0, baseTime + 35 * min),
-            // 31 min gap splits into a new segment.
+            // 31 min gap that ends 5 km away.
             TrailPoint(lat0 + 0.050, lng0, baseTime + 66 * min),
             TrailPoint(lat0 + 0.051, lng0, baseTime + 68 * min),
-            // Another 40 min gap with only one isolated point -> dropped (needs >= 2 points).
+            // Another 40 min gap, ending in a single point: still reached, by a broken line.
             TrailPoint(lat0 + 0.090, lng0, baseTime + 108 * min),
         )
-        val segs = Trail.segments(pts, nowMillis = baseTime + 2 * hour)
-        assertEquals(2, segs.size)
-        assertEquals(3, segs[0].size)
-        assertEquals(2, segs[1].size)
+        val runs = Trail.runs(pts, nowMillis = baseTime + 2 * hour)
+        assertEquals(listOf("solid", "broken", "solid", "broken"), kinds(runs))
+        assertEquals(listOf(3, 2, 2, 2), runs.map { it.points.size })
     }
 
-    @Test fun connectsFinalSegmentToLiveDotOnlyWhenRecent() {
+    @Test fun joinsTheLiveDotSolidWhenRecentAndBrokenAfterALongGap() {
         val pts = listOf(
             TrailPoint(lat0, lng0, baseTime),
             TrailPoint(lat0 + 0.001, lng0, baseTime + 2 * min),
         )
         // Recent live dot 20 m further extends the segment to 3 points.
-        val connected = Trail.segments(
+        val connected = Trail.runs(
             pts,
             nowMillis = baseTime + 3 * min,
             liveLat = lat0 + 0.0012,
@@ -241,18 +240,144 @@ class TrailTest {
             liveTimeMillis = baseTime + 3 * min,
         )
         assertEquals(1, connected.size)
-        assertEquals(3, connected[0].size)
+        assertEquals(3, connected[0].points.size)
 
-        // Stale gap (> 30 min) does not draw a straight jump to the live dot.
-        val separated = Trail.segments(
+        // 43 minutes later and 2 km away: broken, never a solid straight jump.
+        val separated = Trail.runs(
             pts,
             nowMillis = baseTime + 45 * min,
             liveLat = lat0 + 0.02,
             liveLng = lng0,
             liveTimeMillis = baseTime + 45 * min,
         )
-        assertEquals(1, separated.size)
-        assertEquals(2, separated[0].size)
+        assertEquals(listOf("solid", "broken"), kinds(separated))
+    }
+
+    // --- Stretches Mogar did not record (M's rulings, 2026-12-24) ---
+
+    // A point `north` metres up the road from the start, `minutes` in.
+    private fun at(north: Double, minutes: Double, offAfter: Boolean = false) =
+        TrailPoint(lat0 + north / 111_195.0, lng0, baseTime + (minutes * min).toLong(), offAfter)
+
+    private fun kinds(runs: List<TrailRun>) = runs.map { if (it.recorded) "solid" else "broken" }
+
+    // Every run starts on the spot the one before it ended: no stretch is ever left empty.
+    private fun assertNoHoles(runs: List<TrailRun>) {
+        for (i in 1 until runs.size) {
+            val end = runs[i - 1].points.last()
+            val start = runs[i].points.first()
+            assertEquals("hole before run $i", 0.0, Trail.distanceMeters(end.lat, end.lng, start.lat, start.lng), 0.01)
+        }
+    }
+
+    @Test fun sharingOffForAFewMinutesIsBroken() {
+        val pts = Trail.markOff(listOf(at(0.0, 0.0), at(100.0, 1.0))) + listOf(at(900.0, 9.0), at(1000.0, 10.0))
+        val runs = Trail.runs(pts, nowMillis = baseTime + 11 * min)
+        assertEquals(listOf("solid", "broken", "solid"), kinds(runs))
+        assertEquals(2, runs[1].points.size)
+        assertNoHoles(runs)
+    }
+
+    @Test fun sharingOffForOverThirtyMinutesIsBrokenNotEmpty() {
+        val pts = Trail.markOff(listOf(at(0.0, 0.0), at(100.0, 1.0))) + listOf(at(5000.0, 90.0), at(5100.0, 91.0))
+        val runs = Trail.runs(pts, nowMillis = baseTime + 92 * min)
+        assertEquals(listOf("solid", "broken", "solid"), kinds(runs))
+        assertNoHoles(runs)
+    }
+
+    @Test fun aLongStopWithSharingOnJoinsSolid() {
+        val pts = listOf(at(0.0, 0.0), at(100.0, 1.0), at(320.0, 181.0), at(500.0, 182.0))
+        val runs = Trail.runs(pts, nowMillis = baseTime + 183 * min)
+        assertEquals(listOf("solid", "solid"), kinds(runs))
+        assertNoHoles(runs)
+        // The trip after the stop fades by its own minutes, not by the hours spent sitting there.
+        assertEquals(at(320.0, 181.0).timeMillis, runs[1].points.first().timeMillis)
+    }
+
+    @Test fun turningUpAcrossTownAfterALongGapIsBroken() {
+        val pts = listOf(at(0.0, 0.0), at(100.0, 1.0), at(4000.0, 121.0), at(4100.0, 122.0))
+        val runs = Trail.runs(pts, nowMillis = baseTime + 123 * min)
+        assertEquals(listOf("solid", "broken", "solid"), kinds(runs))
+        assertNoHoles(runs)
+    }
+
+    @Test fun aShortOffStretchKeepsOneEvenFadeAndALongGapStartsANewOne() {
+        val now = baseTime + 20 * min
+        val short = Trail.runs(listOf(at(0.0, 0.0), at(700.0, 10.0, offAfter = true), at(900.0, 15.0), at(1200.0, 20.0)), now)
+        assertEquals(baseTime, Trail.tripStart(short))
+        // The solid run before the broken stretch is never brighter than the one after it begins.
+        val before = Trail.runAlpha(short[0], now, Trail.tripStart(short))
+        val after = Trail.fadeStops(short[2].points, now, Trail.tripStart(short)).first().second
+        assertTrue("$before <= $after", before <= after)
+
+        val stop = Trail.runs(listOf(at(0.0, 0.0), at(100.0, 1.0), at(320.0, 181.0), at(500.0, 182.0)), baseTime + 183 * min)
+        assertEquals(baseTime + 181 * min, Trail.tripStart(stop))
+        val town = Trail.runs(listOf(at(0.0, 0.0), at(100.0, 1.0), at(4000.0, 121.0), at(4100.0, 122.0)), baseTime + 123 * min)
+        assertEquals(baseTime + 121 * min, Trail.tripStart(town))
+    }
+
+    @Test fun aLonePointBetweenTwoOffStretchesStillLinksThem() {
+        val pts = listOf(at(0.0, 0.0), at(100.0, 1.0, offAfter = true), at(900.0, 9.0, offAfter = true), at(1700.0, 17.0), at(1800.0, 18.0))
+        val runs = Trail.runs(pts, nowMillis = baseTime + 19 * min)
+        assertEquals(listOf("solid", "broken", "broken", "solid"), kinds(runs))
+        assertNoHoles(runs)
+    }
+
+    @Test fun theLiveDotIsJoinedByTheSameRule() {
+        fun live(pts: List<TrailPoint>, north: Double, minutes: Double) = Trail.runs(
+            pts, nowMillis = baseTime + (minutes * min).toLong(),
+            liveLat = at(north, 0.0).lat, liveLng = lng0, liveTimeMillis = baseTime + (minutes * min).toLong(),
+        )
+        val pts = listOf(at(0.0, 0.0), at(100.0, 1.0))
+        // Sitting still for two hours: the dot stays attached.
+        live(pts, 120.0, 121.0).let { assertEquals(listOf("solid", "solid"), kinds(it)); assertNoHoles(it) }
+        // Sharing back on somewhere with no good fix yet: broken up to the dot.
+        live(Trail.markOff(pts), 900.0, 9.0).let { assertEquals(listOf("solid", "broken"), kinds(it)); assertNoHoles(it) }
+        // Moving along with sharing on: one solid line.
+        assertEquals(listOf("solid"), kinds(live(pts, 150.0, 1.5)))
+    }
+
+    @Test fun switchedOffAndBackOnInTheSameSpotLeavesNoBrokenStretch() {
+        val off = Trail.markOff(listOf(at(0.0, 0.0), at(100.0, 1.0)))
+        assertTrue(off.last().offAfter)
+        val back = at(105.0, 3.0)
+        val still = Trail.append(off, back.lat, back.lng, back.timeMillis, 8f)
+        assertEquals(2, still.size)
+        assertEquals(false, still.last().offAfter)
+        // Too blurry to say it is the same spot: the mark stays.
+        assertTrue(Trail.append(off, back.lat, back.lng, back.timeMillis, 60f).last().offAfter)
+    }
+
+    @Test fun thinningAndSpikesNeverTouchTheEndsOfAnOffStretch() {
+        // A dead-straight road, where every interior point is equally droppable.
+        val pts = (0 until 60).map { at(it * 100.0, it * 0.5, offAfter = it == 30) }
+        val thinned = Trail.thin(pts, 12)
+        assertEquals(12, thinned.size)
+        assertTrue("start of the off stretch kept", pts[30] in thinned)
+        assertTrue("end of the off stretch kept", pts[31] in thinned)
+
+        // Out and back at speed looks like a spike, but the way back was not recorded.
+        val spike = listOf(at(0.0, 0.0), at(30.0, 0.5), at(60.0, 1.0), at(560.0, 1.5, offAfter = true), at(70.0, 2.0), at(100.0, 2.5))
+        assertEquals(spike, Trail.removeSpikes(spike))
+    }
+
+    @Test fun offMarksTravelInTheirOwnFieldAndOldPhonesStillReadTheTrail() {
+        val pts = listOf(at(0.0, 0.0), at(100.0, 1.0, offAfter = true), at(900.0, 9.0), at(1000.0, 10.0, offAfter = true))
+        assertNull(Trail.encodeOffs(emptyList()))
+        assertNull(Trail.encodeOffs(pts.map { it.copy(offAfter = false) }))
+
+        // The trail itself is written exactly as 0.20.x wrote it, so a phone still on it reads it whole.
+        assertEquals(Trail.encode(pts.map { it.copy(offAfter = false) }), Trail.encode(pts))
+
+        val back = Trail.decode(Trail.encode(pts), Trail.encodeOffs(pts))
+        assertEquals(listOf(false, true, false, true), back.map { it.offAfter })
+        // Real fixes land between whole seconds; the mark still finds its point after a save and a load.
+        val ragged = pts.mapIndexed { i, p -> p.copy(timeMillis = p.timeMillis + 137L + i * 291L) }
+        assertEquals(listOf(false, true, false, true), Trail.decode(Trail.encode(ragged), Trail.encodeOffs(ragged)).map { it.offAfter })
+        // No marks, or marks that make no sense, never cost the trail.
+        for (bad in listOf(null, "", "v2:1", "v1:", "v1:x,y")) {
+            assertEquals(bad, listOf(false, false, false, false), Trail.decode(Trail.encode(pts), bad).map { it.offAfter })
+        }
     }
 
     @Test fun encodeDecodeRoundTripsCompactly() {

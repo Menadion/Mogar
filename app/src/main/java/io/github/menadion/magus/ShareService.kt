@@ -50,6 +50,9 @@ class ShareService : Service() {
 
     private val onLocation = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
+            // A fix already on its way when sharing went off lands here before this service is gone.
+            // Recording it would put a point after the off mark and hide the stretch it stands for.
+            if (!Family.isSharing(this@ShareService)) return
             for (loc in result.locations) {
                 TrailStore.record(this@ShareService, loc)
             }

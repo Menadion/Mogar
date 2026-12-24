@@ -8,24 +8,34 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// One recorded position along a member's trail.
+// One recorded position along a member's trail. offAfter: sharing went off after this point, so nothing
+// was recorded between it and the next one.
 data class TrailPoint(
     val lat: Double,
     val lng: Double,
     val timeMillis: Long,
+    val offAfter: Boolean = false,
 )
+
+// One stretch of a trail to draw. recorded = false is a stretch Mogar did not see: its two ends are
+// real, the line between them is not a route anyone took, so it is drawn broken.
+data class TrailRun(val points: List<TrailPoint>, val recorded: Boolean)
 
 // Pure logic for Mogar's 8-hour GPS breadcrumb trail (M's rulings, 2026-12-19 & 2026-12-23):
 //   - Records GPS fixes while sharing is on, filtering blurry fixes (<= 25 m accuracy, move >= max(30 m, 1.5 * accuracy)),
 //     impossible-speed teleports (> 55 m/s within a segment), and single-point boomerang spikes.
 //   - Keeps a rolling 8-hour window, capped at 240 points by dropping the most-collinear interior
 //     points first (preserving corners and never creating a fake > 30-minute gap on straight roads).
-//   - Splits into separate line segments across gaps longer than 30 minutes (e.g. sharing paused
-//     and resumed elsewhere) so no straight line jumps across town.
+//   - Never leaves a hole: a stretch it did not record is a run of its own, drawn broken (M's rulings,
+//     2026-12-24). That is any stretch where sharing went off, by a tap or because the phone's
+//     location did, and any gap over 30 minutes that ends more than 300 m away (dead battery, no
+//     signal). A gap over 30 minutes that ends close by was a stop, so it is joined solid.
 //   - Softens small draw-time wobbles (bevel capped at 15 m so intersections stay on the road)
 //     and computes minute-based fade stops (faint older tail -> solid bright live dot).
 //   - Encodes into a compact delta string ("v1:latE5,lngE5,tSec;dLat,dLng,dT;...") that rides on
 //     the member's existing Firestore record (~2-4 KB at cap, zero extra writes, no rules change).
+//     The off marks ride in a field of their own: a fourth value per point would make every phone on
+//     0.20.x or older read the whole trail as empty.
 object Trail {
     const val WINDOW_MS = 8L * 60 * 60 * 1000
     const val MAX_POINTS = 240
@@ -38,6 +48,10 @@ object Trail {
     const val SPIKE_WINDOW_MS = 3L * 60 * 1000 // never touch slow real out-and-back errands
     const val SPIKE_SPEED_RATIO = 2.0 // both legs over 2x the speed just around them, or it is a real trip
     const val SEGMENT_GAP_MS = 30L * 60 * 1000
+
+    // How far from a long stop the next point can be and still count as leaving it. Points are 15 s
+    // apart and blurry ones are skipped, so driving off can put the first good one a few hundred metres on.
+    const val STOP_RADIUS_METERS = 300.0
     const val CONNECT_DOT_MIN_METERS = 5.0
     const val MAX_SMOOTH_OFFSET_METERS = 15.0
     const val FADE_MIN_SPAN_MINUTES = 5.0
@@ -101,7 +115,8 @@ object Trail {
                 val b = out[i]
                 val c = out[i + 1]
                 val withinSegment =
-                    (b.timeMillis - a.timeMillis <= SEGMENT_GAP_MS) &&
+                    !a.offAfter && !b.offAfter &&
+                        (b.timeMillis - a.timeMillis <= SEGMENT_GAP_MS) &&
                         (c.timeMillis - b.timeMillis <= SEGMENT_GAP_MS) &&
                         (c.timeMillis - a.timeMillis <= SPIKE_WINDOW_MS)
                 if (withinSegment) {
@@ -162,7 +177,14 @@ object Trail {
             } else {
                 MIN_MOVE_METERS
             }
-            if (dist < minMove) return pruned
+            if (dist < minMove) {
+                // Sharing went off and came back on in the same spot: nothing was missed after all.
+                return if (last.offAfter && timeMillis > last.timeMillis) {
+                    pruned.dropLast(1) + last.copy(offAfter = false)
+                } else {
+                    pruned
+                }
+            }
             val dtMs = timeMillis - last.timeMillis
             if (dtMs <= SEGMENT_GAP_MS) {
                 val dtSec = maxOf(dtMs / 1000.0, 1.0)
@@ -187,6 +209,8 @@ object Trail {
                 val prev = out[i - 1]
                 val curr = out[i]
                 val next = out[i + 1]
+                // Never drop either end of a stretch sharing was off for: that would move the broken line.
+                if (prev.offAfter || curr.offAfter) continue
                 // Never drop a segment endpoint or bridge a gap past SEGMENT_GAP_MS.
                 if (curr.timeMillis - prev.timeMillis > SEGMENT_GAP_MS) continue
                 if (next.timeMillis - curr.timeMillis > SEGMENT_GAP_MS) continue
@@ -200,6 +224,7 @@ object Trail {
             if (bestIdx == -1) {
                 // Fallback if every remaining point sits right on a 30-minute spacing boundary:
                 // drop the oldest interior point that won't break the start or end.
+                if (out[1].offAfter) out[0] = out[0].copy(offAfter = true)
                 out.removeAt(1)
             } else {
                 out.removeAt(bestIdx)
@@ -208,16 +233,16 @@ object Trail {
         return out
     }
 
-    // Splits a member's trail into drawable line segments (each >= 2 points) within the 8-hour
-    // window. Strips any single-point spikes before drawing, and if liveLat/liveLng is supplied and
-    // recent relative to the last trail point, extends the final segment to meet the live dot.
-    fun segments(
+    // Splits a member's trail into the runs to draw, within the 8-hour window. Strips any single-point
+    // spikes first and, if liveLat/liveLng is supplied, carries the trail on to the live dot. Each run
+    // starts where the one before it ended, so the trail reads as one line, solid or broken.
+    fun runs(
         points: List<TrailPoint>,
         nowMillis: Long,
         liveLat: Double? = null,
         liveLng: Double? = null,
         liveTimeMillis: Long? = null,
-    ): List<List<TrailPoint>> {
+    ): List<TrailRun> {
         val fresh = removeSpikes(prune(points, nowMillis))
         if (fresh.isEmpty()) return emptyList()
 
@@ -228,27 +253,44 @@ object Trail {
         ) {
             val last = fresh.last()
             val liveT = liveTimeMillis ?: nowMillis
-            val gapOk = liveT >= last.timeMillis && liveT - last.timeMillis <= SEGMENT_GAP_MS
             val movedEnough = distanceMeters(last.lat, last.lng, liveLat, liveLng) >= CONNECT_DOT_MIN_METERS
-            if (gapOk && movedEnough) fresh + TrailPoint(liveLat, liveLng, liveT) else fresh
+            if (liveT >= last.timeMillis && movedEnough) fresh + TrailPoint(liveLat, liveLng, liveT) else fresh
         } else {
             fresh
         }
 
-        val result = mutableListOf<MutableList<TrailPoint>>()
+        val result = mutableListOf<TrailRun>()
         var current = mutableListOf(withLive.first())
+        fun closeCurrent() {
+            if (current.size >= 2) result.add(TrailRun(current, recorded = true))
+        }
         for (i in 1 until withLive.size) {
             val prev = withLive[i - 1]
             val pt = withLive[i]
-            if (pt.timeMillis - prev.timeMillis > SEGMENT_GAP_MS) {
-                if (current.size >= 2) result.add(current)
-                current = mutableListOf(pt)
-            } else {
-                current.add(pt)
+            val longGap = pt.timeMillis - prev.timeMillis > SEGMENT_GAP_MS
+            when {
+                prev.offAfter || (longGap && distanceMeters(prev.lat, prev.lng, pt.lat, pt.lng) > STOP_RADIUS_METERS) -> {
+                    closeCurrent()
+                    result.add(TrailRun(listOf(prev, pt), recorded = false))
+                    current = mutableListOf(pt)
+                }
+                longGap -> {
+                    // A stop. The next run starts on the same spot, timed at the leaving and not the
+                    // arriving, so the trip after it fades by its own minutes.
+                    closeCurrent()
+                    current = mutableListOf(prev.copy(timeMillis = pt.timeMillis), pt)
+                }
+                else -> current.add(pt)
             }
         }
-        if (current.size >= 2) result.add(current)
+        closeCurrent()
         return result
+    }
+
+    // Notes that sharing went off here, so whatever comes after the newest point was not recorded.
+    fun markOff(points: List<TrailPoint>): List<TrailPoint> {
+        val last = points.lastOrNull() ?: return points
+        return if (last.offAfter) points else points.dropLast(1) + last.copy(offAfter = true)
     }
 
     // Draw-time smoothing (M's pick H, 2026-12-23): gently rounds sharp micro-wiggles using a
@@ -287,11 +329,46 @@ object Trail {
         return out
     }
 
+    // Where the fade starts counting: the start of the current trip, meaning everything since the last
+    // gap over 30 minutes. A short stretch with sharing off does not start a new trip, so the line
+    // keeps fading evenly across it.
+    fun tripStart(runs: List<TrailRun>): Long {
+        var start = runs.last().points.last().timeMillis
+        for (i in runs.indices.reversed()) {
+            val first = runs[i].points.first().timeMillis
+            val last = runs[i].points.last().timeMillis
+            if (!runs[i].recorded && last - first > SEGMENT_GAP_MS) return start
+            start = first
+            if (i > 0 && first - runs[i - 1].points.last().timeMillis > SEGMENT_GAP_MS) return start
+        }
+        return start
+    }
+
+    private fun fadeSpanMinutes(fromMillis: Long, endMillis: Long): Double =
+        maxOf(0.0, (endMillis - fromMillis) / 60_000.0).coerceIn(FADE_MIN_SPAN_MINUTES, FADE_MAX_SPAN_MINUTES)
+
+    private fun fadeAlpha(timeMillis: Long, endMillis: Long, spanMinutes: Double): Double {
+        val ageMin = maxOf(0.0, (endMillis - timeMillis) / 60_000.0)
+        val recency = (1.0 - (ageMin / spanMinutes)).coerceIn(0.0, 1.0)
+        return FADE_MIN_ALPHA + (FADE_MAX_ALPHA - FADE_MIN_ALPHA) * recency
+    }
+
+    // One even strength for a whole run, by the age of its middle. Only the newest solid run gets the
+    // moving fade below, because the map can fade just one line at a time.
+    fun runAlpha(run: TrailRun, nowMillis: Long, fadeFromMillis: Long): Double {
+        val middle = (run.points.first().timeMillis + run.points.last().timeMillis) / 2
+        return fadeAlpha(middle, nowMillis, fadeSpanMinutes(fadeFromMillis, nowMillis))
+    }
+
     // Minute-based fade stops along a drawn segment (M's pick F, 2026-12-23: "live dot by minutes
     // not hours"). Returns strictly increasing (lineProgress, alpha) pairs for MapLibre's
-    // lineGradient, fading over the segment's recent minutes (clamped to 5..60 min) so both a
+    // lineGradient, fading over the trip's recent minutes (clamped to 5..60 min) so both a
     // short 15-minute trip and a multi-hour trip ramp visibly from faint tail to bright live dot.
-    fun fadeStops(segment: List<TrailPoint>, nowMillis: Long): List<Pair<Double, Double>> {
+    fun fadeStops(
+        segment: List<TrailPoint>,
+        nowMillis: Long,
+        fadeFromMillis: Long? = null,
+    ): List<Pair<Double, Double>> {
         val fractions = listOf(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
         if (segment.size < 2) {
             return fractions.map { it to FADE_MAX_ALPHA }
@@ -305,8 +382,7 @@ object Trail {
         }
         val totalDist = cumDist.last()
         val endTime = maxOf(nowMillis, segment.last().timeMillis)
-        val oldestAgeMin = maxOf(0.0, (endTime - segment.first().timeMillis) / 60_000.0)
-        val fadeSpanMin = oldestAgeMin.coerceIn(FADE_MIN_SPAN_MINUTES, FADE_MAX_SPAN_MINUTES)
+        val fadeSpanMin = fadeSpanMinutes(fadeFromMillis ?: segment.first().timeMillis, endTime)
 
         return fractions.map { frac ->
             val tAtFrac = if (totalDist <= 1e-3) {
@@ -319,10 +395,7 @@ object Trail {
                 val local = if (segLen <= 1e-6) 0.0 else ((target - cumDist[idx - 1]) / segLen).coerceIn(0.0, 1.0)
                 segment[idx - 1].timeMillis + ((segment[idx].timeMillis - segment[idx - 1].timeMillis) * local).roundToLong()
             }
-            val ageMin = maxOf(0.0, (endTime - tAtFrac) / 60_000.0)
-            val recency = (1.0 - (ageMin / fadeSpanMin)).coerceIn(0.0, 1.0)
-            val alpha = FADE_MIN_ALPHA + (FADE_MAX_ALPHA - FADE_MIN_ALPHA) * recency
-            frac to alpha
+            frac to fadeAlpha(tAtFrac, endTime, fadeSpanMin)
         }
     }
 
@@ -352,13 +425,27 @@ object Trail {
         return sb.toString()
     }
 
-    // Decodes a compact delta string. Unknown versions or malformed input return emptyList().
-    fun decode(raw: String?): List<TrailPoint> {
+    // The off marks, as the times of the points they sit on: "v1:tSec,tSec". Null when there are none,
+    // so Firestore can drop the field cleanly.
+    fun encodeOffs(points: List<TrailPoint>): String? =
+        points.filter { it.offAfter }
+            .ifEmpty { return null }
+            .joinToString(",", prefix = PREFIX) { (it.timeMillis / 1000L).toString() }
+
+    private fun decodeOffs(raw: String?): Set<Long> {
+        if (raw == null || !raw.startsWith(PREFIX)) return emptySet()
+        return raw.substring(PREFIX.length).split(',').mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    // Decodes a compact delta string and puts the off marks back on their points. Unknown versions or
+    // malformed input return emptyList(); marks that cannot be read are left out and never cost the trail.
+    fun decode(raw: String?, rawOffs: String? = null): List<TrailPoint> {
         if (raw.isNullOrBlank() || !raw.startsWith(PREFIX)) return emptyList()
         val body = raw.substring(PREFIX.length)
         if (body.isEmpty()) return emptyList()
         val parts = body.split(';')
         val out = ArrayList<TrailPoint>(parts.size)
+        val offs = decodeOffs(rawOffs)
         var latE5 = 0L
         var lngE5 = 0L
         var tSec = 0L
@@ -380,7 +467,7 @@ object Trail {
             val lat = latE5 / 1e5
             val lng = lngE5 / 1e5
             if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return emptyList()
-            out.add(TrailPoint(lat, lng, tSec * 1000L))
+            out.add(TrailPoint(lat, lng, tSec * 1000L, offAfter = tSec in offs))
         }
         return out
     }
@@ -390,6 +477,7 @@ object Trail {
 // sea) and process restarts; cleared on Leave so an old family's trail never leaks to a new one.
 object TrailStore {
     private const val KEY = "trail_v1"
+    private const val KEY_OFFS = "trail_offs_v1"
 
     @Volatile
     private var cache: List<TrailPoint>? = null
@@ -399,7 +487,7 @@ object TrailStore {
     @Synchronized
     private fun loadLocked(context: Context): List<TrailPoint> {
         cache?.let { return it }
-        val loaded = Trail.decode(prefs(context).getString(KEY, null))
+        val loaded = Trail.decode(prefs(context).getString(KEY, null), prefs(context).getString(KEY_OFFS, null))
         cache = loaded
         return loaded
     }
@@ -408,8 +496,10 @@ object TrailStore {
     private fun saveLocked(context: Context, points: List<TrailPoint>) {
         cache = points
         val encoded = Trail.encode(points)
+        val offs = Trail.encodeOffs(points)
         prefs(context).edit().apply {
             if (encoded == null) remove(KEY) else putString(KEY, encoded)
+            if (offs == null) remove(KEY_OFFS) else putString(KEY_OFFS, offs)
         }.apply()
     }
 
@@ -431,13 +521,17 @@ object TrailStore {
         return pruned
     }
 
+    // Called on every switch-off, whoever did it (see Family.writeSharing).
     @Synchronized
-    fun encoded(context: Context, nowMillis: Long = System.currentTimeMillis()): String? =
-        Trail.encode(current(context, nowMillis))
+    fun markOff(context: Context) {
+        val loaded = loadLocked(context)
+        val marked = Trail.markOff(loaded)
+        if (marked != loaded) saveLocked(context, marked)
+    }
 
     @Synchronized
     fun clear(context: Context) {
         cache = emptyList()
-        prefs(context).edit().remove(KEY).apply()
+        prefs(context).edit().remove(KEY).remove(KEY_OFFS).apply()
     }
 }

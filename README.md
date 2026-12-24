@@ -69,8 +69,9 @@ uses my Firebase project, see [Privacy](#privacy).
 ## What it stores
 
 Only what the map needs: a name, a family code, the latest location plus a rolling 8-hour trail
-while sharing is on (older points drop automatically), battery, last seen, an optional picture
-shrunk to 128 pixels, and an optional phone number seen only by the family. Sign-in is anonymous.
+while sharing is on (older points drop automatically, and a stretch where sharing was off is marked
+as a gap), battery, last seen, an optional picture shrunk to 128 pixels, and an optional phone
+number seen only by the family. Sign-in is anonymous.
 Nothing else, no emails. Data lives in a Firebase project: mine if you use the release APK, yours
 if you build it yourself (see [Privacy](#privacy)).
 

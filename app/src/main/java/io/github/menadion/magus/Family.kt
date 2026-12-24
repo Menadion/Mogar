@@ -138,6 +138,7 @@ object Family {
             .apply()
         sharingState = on
         sharingLoaded = true
+        if (!on) TrailStore.markOff(context)
     }
 
     private fun save(context: Context, name: String, code: String, familyName: String?, phone: String?) {
@@ -432,7 +433,7 @@ object Family {
         if (recordTrail) TrailStore.record(context, location)
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val trail = TrailStore.encoded(context)
+        val trail = TrailStore.current(context)
         db.collection("families").document(code).collection("members").document(uid).stampSet(
             mapOf(
                 "name" to savedName(context),
@@ -441,7 +442,8 @@ object Family {
                 "battery" to battery,
                 "sharing" to true,
                 "updatedAt" to FieldValue.serverTimestamp(),
-                "trail" to (trail ?: FieldValue.delete()),
+                "trail" to (Trail.encode(trail) ?: FieldValue.delete()),
+                "trailOffs" to (Trail.encodeOffs(trail) ?: FieldValue.delete()),
                 // Only with consent (see Consent). Left out entirely otherwise; the merge below
                 // means leaving it out never overwrites, so a "no" is cleared by clearDiagnostics.
             ) + if (Consent.allowed(context)) mapOf("diag" to Diagnostics.snapshot(context)) else emptyMap(),
@@ -486,7 +488,7 @@ object Family {
                         personId = doc.getString("personId"),
                         pairedAtMillis = doc.getTimestamp("pairedAt")?.toDate()?.time,
                         sharingLabel = doc.getString("sharingLabel")?.trim()?.ifBlank { null },
-                        trail = Trail.decode(doc.getString("trail")),
+                        trail = Trail.decode(doc.getString("trail"), doc.getString("trailOffs")),
                     )
                 }
                 onChange(members)
