@@ -32,11 +32,12 @@ after(async () => { await env.cleanup(); });
 
 // A family with three members: me (live), "gone" (whose seenAt is set per test), and a phone on an
 // old app version that has never written seenAt. Seeded with the rules off, as the admin key would.
+// None of them made the family: its creator may remove anyone, which codes.test.mjs covers.
 beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, `families/${FAMILY}`), { name: "Test", createdBy: "me" });
+    await setDoc(doc(db, `families/${FAMILY}`), { name: "Test", createdBy: "founder" });
     await setDoc(doc(db, `families/${FAMILY}/members/me`), { name: "Me", seenAt: daysAgo(0) });
     await setDoc(doc(db, `families/${FAMILY}/members/old`), { name: "Old app", updatedAt: daysAgo(60) });
     await setDoc(doc(db, "families/OTHERS"), { name: "Others", createdBy: "stranger" });

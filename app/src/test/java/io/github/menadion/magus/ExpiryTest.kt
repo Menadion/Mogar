@@ -45,15 +45,19 @@ class ExpiryTest {
 // Every write to this phone's own member record has to carry seenAt, or it stops counting as a
 // check-in and a live phone could be cleared as expired. Family.kt routes them through stampSet and
 // stampUpdate; this pins that no plain set or update has crept back in for a member record. The
-// five plain writes allowed are to the family document and to pairing codes, which are not member
-// records. A new plain write fails here and has to be looked at: stamp it, or add it below.
+// plain writes allowed are to the family document, its code and pairing codes, which are not member
+// records, and one transaction whose member record is stamped before it goes in. A new plain write fails
+// here and has to be looked at: stamp it, or add it below.
 class FamilyWritesTest {
     private val allowed = listOf(
         "family.set(",                               // create: the family document
         ".document(code).update(\"name\", name)",    // renameFamily: the family document
         "family.update(\"createdBy\", next.id)",     // leave: handing the family on
         "ref.set(mapOf(",                            // generatePairCode: a pairs document
-        "ref.update(mapOf(\"consumedAt\"",           // redeemPairCode: a pairs document
+        "ref.update(claim)",                         // redeemPairCode: a pairs document
+        "change.set(joinCodeRef(address)",           // changeCode: the family's current code
+        "change.set(lookupRef(code)",                // changeCode: the code's lookup
+        "join.update(ref, claim).set(memberRef, joining)", // redeemPairCode: joining is built by stamp()
     )
 
     @Test fun everyMemberWriteIsStamped() {

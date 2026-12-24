@@ -19,9 +19,14 @@ import com.google.firebase.firestore.Source
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 
@@ -47,19 +52,31 @@ data class Member(
 // Everything the app knows about "my family": what's saved on this phone, and what's in Firebase.
 //
 // In Firebase:
-//   families/{code}                   family name, who made it, and when
-//   families/{code}/members/{uid}     name, sharing on/off, latest location, battery, last seen,
-//                                     picture and phone number (both optional)
-//                                     (overwritten, never a history)
+//   families/{address}                 family name, who made it, and when
+//   families/{address}/members/{uid}   name, sharing on/off, latest location, battery, last seen,
+//                                      picture and phone number (both optional)
+//                                      (overwritten, never a history)
+//   families/{address}/private/joinCode  the current code, once it has been changed
+//   codes/{code}                       the address a changed code leads to
+//
+// The address is the family's first code, and stays its address for good. Changing the code (M's
+// calls, 2026-12-24) changes only what lets a new phone in, so phones already in the family, updated
+// or not, have nowhere to move to. savedCode is the address; joinCode is the code to give someone.
 object Family {
     // No I or O, so nobody reads a 1 or a 0 by mistake.
     private const val CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    private val codeRandom = SecureRandom()
+
+    fun randomCode(): String = String(CharArray(6) { CODE_LETTERS[codeRandom.nextInt(CODE_LETTERS.length)] })
 
     // What a typed or pasted code is cleaned to: only letters a code can hold, so "abc-def" works.
     fun cleanCode(raw: String): String = raw.uppercase().filter { it in CODE_LETTERS }.take(6)
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
     private val db get() = FirebaseFirestore.getInstance()
+    private fun joinCodeRef(address: String) =
+        db.collection("families").document(address).collection("private").document("joinCode")
+    private fun lookupRef(code: String) = db.collection("codes").document(code)
 
     // Every write this phone makes to its own member record goes through these two, so each one
     // carries seenAt, the server's time of the write (see Expiry). A write that skipped it would
@@ -82,6 +99,47 @@ object Family {
     fun savedName(context: Context): String? = prefs(context).getString("name", null)
     fun savedCode(context: Context): String? = prefs(context).getString("familyCode", null)
     fun savedFamilyName(context: Context): String? = prefs(context).getString("familyName", null)
+
+    // The code that lets a new phone in: the one it was last changed to, or the address while it never
+    // has been. Read from a composable, it follows a change made on any phone (see listenJoinCode).
+    private var joinCodeState by mutableStateOf<String?>(null)
+    private var joinCodeLoaded = false
+
+    private fun changedCode(context: Context): String? {
+        if (!joinCodeLoaded) {
+            joinCodeState = prefs(context).getString("joinCode", null)
+            joinCodeLoaded = true
+        }
+        return joinCodeState
+    }
+
+    fun joinCode(context: Context): String? = changedCode(context) ?: savedCode(context)
+
+    private fun saveJoinCode(context: Context, code: String?) {
+        if (code != changedCode(context)) prefs(context).edit().putString("joinCode", code).apply()
+        joinCodeState = code
+    }
+
+    // The family this phone was put out of, by its label, until they have been told so. Kept on the
+    // phone, since it is usually found out by the daily check-in with no screen open.
+    private var removedState by mutableStateOf<String?>(null)
+    private var removedLoaded = false
+
+    fun removedFrom(context: Context): String? {
+        if (!removedLoaded) {
+            removedState = prefs(context).getString("removedFrom", null)
+            removedLoaded = true
+        }
+        return removedState
+    }
+
+    private fun setRemovedFrom(context: Context, label: String?) {
+        prefs(context).edit().putString("removedFrom", label).apply()
+        removedState = label
+        removedLoaded = true
+    }
+
+    fun removalSeen(context: Context) = setRemovedFrom(context, null)
 
     // The longest a family name may be when typed (M, 2026-11-23; measured basis in the Build Log:
     // about 17 characters fit a line on a 360dp phone once " Family" is added).
@@ -141,7 +199,10 @@ object Family {
         if (!on) TrailStore.markOff(context)
     }
 
-    private fun save(context: Context, name: String, code: String, familyName: String?, phone: String?) {
+    private fun save(context: Context, name: String, code: String, familyName: String?, phone: String?, joinCode: String? = null) {
+        saveJoinCode(context, joinCode)
+        setRemovedFrom(context, null)
+        JoinNotices.forget(context)
         prefs(context).edit()
             .putString("name", name)
             .putString("phone", phone)
@@ -153,6 +214,25 @@ object Family {
             .remove("pairedChild")
             .remove("sharingLabel")
             .apply()
+        sharingState = true
+        sharingLoaded = true
+    }
+
+    // This phone is in no family any more. The name, number and picture stay for next time, and sharing
+    // is back on for whatever family comes next.
+    private fun forgetFamily(context: Context) {
+        prefs(context).edit()
+            .remove("familyCode")
+            .remove("familyName")
+            .remove("personId")
+            .remove("pairedChild")
+            .remove("sharingLabel")
+            .putBoolean("sharing", true)
+            .putBoolean("sharingOffByPhone", false)
+            .apply()
+        saveJoinCode(context, null)
+        JoinNotices.forget(context)
+        TrailStore.clear(context)
         sharingState = true
         sharingLoaded = true
     }
@@ -222,9 +302,9 @@ object Family {
         }
         val uid = myId()
         repeat(5) {
-            val code = (1..6).map { CODE_LETTERS.random() }.joinToString("")
+            val code = randomCode()
             val family = db.collection("families").document(code)
-            if (!family.get().await().exists()) {
+            if (!family.get().await().exists() && !lookupRef(code).get().await().exists()) {
                 family.set(
                     mapOf("name" to familyName, "createdBy" to uid, "createdAt" to FieldValue.serverTimestamp())
                 ).await()
@@ -236,19 +316,28 @@ object Family {
         error(context.getString(R.string.no_free_code))
     }
 
-    // Joins an existing family. Fails if nobody has made a family with that code.
+    // Joins an existing family. Fails if no family has that code, or has it no longer. A code that has
+    // a lookup is a changed one; any other is the address itself, which works until the first change.
     suspend fun join(context: Context, name: String, typedCode: String, phone: String? = null) {
         val reserved = context.getString(R.string.you)
         if (isNameTaken(name, emptyList(), reserved)) {
             error(context.getString(R.string.name_already_taken))
         }
-        val code = typedCode.trim().uppercase()
+        val typed = typedCode.trim().uppercase()
         val uid = myId()
+        val changedTo = lookupRef(typed).get().await().getString("family")
+        val code = changedTo ?: typed
         val family = db.collection("families").document(code)
         val found = family.get().await()
-        if (!found.exists()) error(context.getString(R.string.no_family_with_code, code))
+        if (!found.exists()) error(context.getString(R.string.no_family_with_code, typed))
         val memberRef = family.collection("members").document(uid)
-        memberRef.stampSet(memberFields(context, name, phone)).await()
+        val proof = if (changedTo != null) mapOf("joinCode" to typed) else emptyMap()
+        try {
+            memberRef.stampSet(memberFields(context, name, phone) + proof).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (!e.refused) throw e
+            error(context.getString(R.string.code_changed, typed))
+        }
         val docs = try {
             family.collection("members").get(Source.SERVER).await().documents
         } catch (e: Exception) {
@@ -260,8 +349,10 @@ object Family {
             runCatching { memberRef.delete().await() }
             error(context.getString(R.string.name_already_taken))
         }
-        save(context, name, code, found.getString("name"), phone)
+        save(context, name, code, found.getString("name"), phone, joinCode = if (changedTo != null) typed else null)
     }
+
+    private val FirebaseFirestoreException.refused get() = code == FirebaseFirestoreException.Code.PERMISSION_DENIED
 
     // A new member's record: the number only when one was typed, and the picture this phone kept
     // from before, so leaving and rejoining doesn't lose it (M's call, 2026-09-26).
@@ -342,8 +433,65 @@ object Family {
         }
     }
 
-    // Leaves the family: my record goes from Firebase, this phone forgets the family. My name stays
-    // for next time, and sharing is back on for whatever family comes next.
+    // Follows the current code, for the family page and for the day this phone has to write its record
+    // back (see refresh). Only members can read it.
+    fun listenJoinCode(context: Context): ListenerRegistration? {
+        val code = savedCode(context) ?: return null
+        return joinCodeRef(code).addSnapshotListener { snapshot, _ ->
+            if (snapshot == null || savedCode(context) != code) return@addSnapshotListener
+            if (snapshot.exists() || !snapshot.metadata.isFromCache) saveJoinCode(context, snapshot.getString("code"))
+        }
+    }
+
+    // Gives the family a new code and returns it; the old one lets nobody in from then on. With
+    // removing, that person goes from the family in the same write, so there is no moment when they are
+    // out but the code they know still works. Only the family's creator may; the rules check that too.
+    //
+    // A transaction and not a batch, for a bad connection, where the server's answer can get lost after
+    // it has done what was asked. Firebase then runs it again, and the rules refuse the repeat, because
+    // the first one already changed things: the code had changed and the dialog said it had not (found
+    // 2026-12-24). Here the repeat reads the code first, sees its own, and is done. Offline it fails at
+    // once, where a batch would wait on the phone and change the code whenever the signal came back.
+    suspend fun changeCode(context: Context, removing: String? = null): String {
+        val address = savedCode(context) ?: error(context.getString(R.string.not_in_family))
+        val uid = myId()
+        val members = db.collection("families").document(address).collection("members")
+        val gone = if (removing == null) emptyList() else removalOf(
+            removing, members.get(Source.SERVER).await().documents.map { it.id to it.getString("personId") }, uid,
+        )
+        repeat(5) {
+            val code = randomCode()
+            val done = db.runTransaction { change ->
+                val old = change.get(joinCodeRef(address)).getString("code")
+                if (old == code) return@runTransaction true
+                if (change.get(lookupRef(code)).exists() ||
+                    change.get(db.collection("families").document(code)).exists()
+                ) return@runTransaction false
+                gone.forEach { change.delete(members.document(it)) }
+                change.set(joinCodeRef(address), mapOf("code" to code, "changedAt" to FieldValue.serverTimestamp()))
+                change.set(lookupRef(code), mapOf("family" to address))
+                if (old != null) change.delete(lookupRef(old))
+                true
+            }.await()
+            if (done) {
+                saveJoinCode(context, code)
+                return code
+            }
+        }
+        error(context.getString(R.string.no_free_code))
+    }
+
+    // The records that go when target is removed: every phone of that person's, or, for a phone linked
+    // to my own profile, just that phone. Never this one. members is each record's uid and personId.
+    fun removalOf(target: String, members: List<Pair<String, String?>>, myUid: String): List<String> {
+        val person = members.firstOrNull { it.first == target }?.second
+        val mine = members.firstOrNull { it.first == myUid }?.second
+        return members.filter { (uid, personId) ->
+            uid != myUid && (uid == target || (person != null && person != mine && personId == person))
+        }.map { it.first }
+    }
+
+    // Leaves the family: my record goes from Firebase, this phone forgets the family (forgetFamily).
     // A leaving creator hands the family on to whoever was seen most recently (skips phones that
     // uninstalled without leaving), so the last one left is always the creator; when that last one
     // leaves, the family itself is deleted too (M's calls, 2026-09-26).
@@ -359,24 +507,20 @@ object Family {
                 val next = others.maxBy { it.getTimestamp("updatedAt")?.toDate()?.time ?: 0L }
                 family.update("createdBy", next.id).await()
             }
+            // Read before my record goes, since only a member can.
+            val current = if (isCreator && others.isEmpty())
+                runCatching { joinCodeRef(code).get().await().getString("code") }.getOrNull() else null
             family.collection("members").document(uid).delete().await()
             // A refused delete only leaves an empty family behind; the leaving still goes through.
-            if (isCreator && others.isEmpty()) runCatching { family.delete().await() }
-            prefs(context).edit()
-                .remove("familyCode")
-                .remove("familyName")
-                .remove("personId")
-                .remove("pairedChild")
-                .remove("sharingLabel")
-                .putBoolean("sharing", true)
-                .putBoolean("sharingOffByPhone", false)
-                .apply()
-            TrailStore.clear(context)
+            if (isCreator && others.isEmpty()) runCatching {
+                val batch = db.batch()
+                if (current != null) batch.delete(joinCodeRef(code)).delete(lookupRef(current))
+                batch.delete(family).commit().await()
+            }
+            forgetFamily(context)
         } finally {
             leaving = false
         }
-        sharingState = true
-        sharingLoaded = true
     }
 
     // Checks this phone in (see Expiry): run by the daily job and on every app open, so a phone with
@@ -387,6 +531,10 @@ object Family {
     // it is written back whole from what this phone kept: name, sharing, number, picture and
     // pairing (M's call, 2026-12-08). joinedAt marks a whole record, since every join writes it.
     // The position is not restored: the next location send brings a current one.
+    //
+    // It is also how a phone finds out it was removed. That looks the same as expired from here, no
+    // record, but the code changed with it, so the write back is refused. A phone that expired and
+    // missed a change of code ends the same way: it needs the new one too.
     suspend fun refresh(context: Context) {
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
@@ -397,7 +545,7 @@ object Family {
         val mine = try {
             ref.get(Source.SERVER).await()
         } catch (e: FirebaseFirestoreException) {
-            if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+            if (!e.refused) throw e
             null
         }
         // Left, or leaving, while the read was out: writing now would bring the member back.
@@ -405,6 +553,8 @@ object Family {
         if (mine != null && mine.exists() && mine.contains("joinedAt")) {
             cachePairing(context, mine.getString("personId"), child = mine.contains("pairedAt"))
             ref.stampSet(emptyMap()).await()
+            val current = joinCodeRef(code).get(Source.SERVER).await().getString("code")
+            if (savedCode(context) == code) saveJoinCode(context, current)
             return
         }
         val prefs = prefs(context)
@@ -419,8 +569,47 @@ object Family {
             whole["personId"] = personId
             if (prefs.getBoolean("pairedChild", false)) whole["pairedAt"] = FieldValue.serverTimestamp()
         }
-        ref.stampSet(whole).await()
+        changedCode(context)?.let { whole["joinCode"] = it }
+        try {
+            ref.stampSet(whole).await()
+        } catch (e: FirebaseFirestoreException) {
+            // Being refused is only taken for being out of the family while the server answers this
+            // phone's other questions. If it refuses everything (a login it no longer accepts, a mistake
+            // in the rules), that says nothing about this family, and nobody is put out of theirs.
+            if (!e.refused) throw e
+            // In a transaction, which always asks the server: a plain read can be answered from the
+            // family's record this phone already follows.
+            db.runTransaction { it.get(db.collection("families").document(code)) }.await()
+            if (leaving || savedCode(context) != code) return
+            Log.i("Mogar", "no longer in the family")
+            val label = familyLabel(context)
+            ShareService.stop(context)
+            forgetFamily(context)
+            FamilySharingNotifier.clear(context)
+            setRemovedFrom(context, label)
+            return
+        }
         Log.i("Mogar", "member record written back whole (was ${if (mine?.exists() == true) "thin" else "gone"})")
+    }
+
+    // Something the server just said reads as if this phone's record is gone: a refused location, or
+    // the family's list without it. refresh finds out which, and puts it back or lets go of the family.
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var checking = false
+
+    private fun checkStillIn(context: Context) {
+        if (checking || leaving) return
+        checking = true
+        val app = context.applicationContext
+        background.launch {
+            try {
+                refresh(app)
+            } catch (e: Exception) {
+                Log.w("Mogar", "could not check whether this phone is still in the family", e)
+            } finally {
+                checking = false
+            }
+        }
     }
 
     // Overwrites my latest location and piggybacks the rolling 8-hour trail onto the same write.
@@ -447,7 +636,10 @@ object Family {
                 // Only with consent (see Consent). Left out entirely otherwise; the merge below
                 // means leaving it out never overwrites, so a "no" is cleared by clearDiagnostics.
             ) + if (Consent.allowed(context)) mapOf("diag" to Diagnostics.snapshot(context)) else emptyMap(),
-        )
+        ).addOnFailureListener {
+            Log.w("Mogar", "location not taken", it)
+            if ((it as? FirebaseFirestoreException)?.refused == true) checkStillIn(context)
+        }
     }
 
     // Removes the diagnostics this phone already sent. Called when someone answers no, or changes
@@ -467,7 +659,8 @@ object Family {
         return db.collection("families").document(code).collection("members")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) Log.w("Mogar", "family listener error", error)
-                if (snapshot == null) return@addSnapshotListener
+                if (error?.refused == true) checkStillIn(context)
+                if (snapshot == null || savedCode(context) != code) return@addSnapshotListener
                 Log.d("Mogar", "family update: " + snapshot.documents.joinToString {
                     "${it.getString("name")}=${it.getBoolean("sharing")}@${it.getTimestamp("updatedAt")?.toDate()}"
                 })
@@ -490,6 +683,11 @@ object Family {
                         sharingLabel = doc.getString("sharingLabel")?.trim()?.ifBlank { null },
                         trail = Trail.decode(doc.getString("trail"), doc.getString("trailOffs")),
                     )
+                }
+                if (!snapshot.metadata.isFromCache) {
+                    val myUid = FirebaseAuth.getInstance().currentUser?.uid
+                    if (members.none { it.uid == myUid }) checkStillIn(context)
+                    JoinNotices.onMembers(context, members, myUid)
                 }
                 onChange(members)
             }
@@ -533,7 +731,7 @@ object Family {
             runCatching { it.reference.delete().await() }
         }
         repeat(5) {
-            val candidate = (1..6).map { CODE_LETTERS.random() }.joinToString("")
+            val candidate = randomCode()
             val ref = db.collection("pairs").document(candidate)
             if (!ref.get().await().exists()) {
                 ref.set(mapOf(
@@ -554,8 +752,13 @@ object Family {
     // step, with no name to ask for -- a paired row never shows one. A phone already in a family
     // just links; if it's in a different family than the code, that's refused, pairing only makes
     // sense inside one family. The code is claimed before anything else writes, so a second phone
-    // racing the same code loses here rather than after it has already joined or linked.
+    // racing the same code loses here rather than after it has already joined or linked. For a phone
+    // joining, the claim and its new record are one write: that is what lets it in without the family's
+    // code once that has been changed (pairedIn in firestore.rules).
     suspend fun redeemPairCode(context: Context, typedCode: String) {
+        // Signed in before anything is read: a phone that has never been in a family is not yet, and was
+        // refused the pairing code itself (found 2026-12-24).
+        val uid = myId()
         val code = typedCode.trim().uppercase()
         val ref = db.collection("pairs").document(code)
         val snapshot = ref.get().await()
@@ -564,24 +767,33 @@ object Family {
         val familyCode = snapshot.getString("familyCode")!!
         val myFamilyCode = savedCode(context)
         if (myFamilyCode != null && myFamilyCode != familyCode) error(context.getString(R.string.pair_code_other_family))
-        val uid = myId()
-
-        runCatching {
-            ref.update(mapOf("consumedAt" to FieldValue.serverTimestamp(), "consumedByUid" to uid)).await()
-        }.onFailure { error(context.getString(R.string.pair_code_used)) }
-
+        if (snapshot.get("consumedAt") != null) error(context.getString(R.string.pair_code_used))
+        val claim = mapOf("consumedAt" to FieldValue.serverTimestamp(), "consumedByUid" to uid)
         val memberRef = db.collection("families").document(familyCode).collection("members").document(uid)
         if (myFamilyCode == null) {
             val family = db.collection("families").document(familyCode).get().await()
-            memberRef.stampSet(mapOf(
+            val joining = stamp(mapOf(
                 "name" to "",
                 "sharing" to true,
                 "joinedAt" to FieldValue.serverTimestamp(),
                 "personId" to personId,
                 "pairedAt" to FieldValue.serverTimestamp(),
-            ), merge = false).await()
+                "joinPair" to code,
+            ))
+            try {
+                // A transaction for the same reason as in changeCode.
+                db.runTransaction { join ->
+                    if (join.get(ref).getString("consumedByUid") != uid) join.update(ref, claim).set(memberRef, joining)
+                    null
+                }.await()
+            } catch (e: FirebaseFirestoreException) {
+                // Used a moment ago by another phone, or made by one that has left the family since.
+                if (!e.refused) throw e
+                error(context.getString(R.string.pair_code_invalid))
+            }
             save(context, "", familyCode, family.getString("name"), null)
         } else {
+            runCatching { ref.update(claim).await() }.onFailure { error(context.getString(R.string.pair_code_used)) }
             memberRef.stampSet(mapOf("personId" to personId, "pairedAt" to FieldValue.serverTimestamp())).await()
         }
         cachePairing(context, personId, child = true)

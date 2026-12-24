@@ -28,7 +28,8 @@ In the [Firebase console](https://console.firebase.google.com):
    your family (it cannot be changed later) and start in production mode.
 6. **Paste the rules.** In Firestore, open the Rules tab, replace everything with the contents
    of `firestore.rules` from this project, and Publish. The rules are what keep one family from
-   reading another's.
+   reading another's. When you update Mogar later, paste them again before you install the new
+   version: a newer app can need newer rules, and starting a family fails without them.
 
 Skip `firebase.json` and `.firebaserc`: they point at my project and are only for deploying
 rules from the command line, which you do not need.

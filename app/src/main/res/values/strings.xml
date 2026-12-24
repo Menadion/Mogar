@@ -175,6 +175,25 @@
     <string name="copied">Copied</string>
     <string name="code_hint">Tap the code to copy it, then send it to family so they can join.</string>
     <string name="copy_hint">copy</string>
+    <string name="change_code">Change code</string>
+    <string name="change_code_q">Change the family code?</string>
+    <string name="change_code_text">Nobody is removed. The old code stops working, so anyone you invited who hasn\'t joined yet will need the new one.</string>
+    <string name="new_code_title">New family code</string>
+    <string name="new_code_text">Tap the code to copy it. The old one doesn\'t work anymore.</string>
+    <string name="remove">Remove</string>
+    <string name="removing">Removing…</string>
+    <string name="remove_person">Remove %1$s</string>
+    <string name="remove_person_q">Remove %1$s?</string>
+    <string name="remove_phone_q">Remove paired device?</string>
+    <string name="remove_phone_text">It stops seeing your family, and your family stops seeing it. The family code changes too, so anyone you invited who hasn\'t joined yet will need the new one.</string>
+    <string name="remove_person_text">They stop seeing your family, and your family stops seeing them. The family code changes too, so anyone you invited who hasn\'t joined yet will need the new one.</string>
+    <string name="removed_title">You\'re no longer in this family</string>
+    <string name="removed_text">The code for %1$s has changed. To join again, you need the new one.</string>
+    <string name="channel_joined">Someone joins your family</string>
+    <string name="joined_title">%1$s joined your family</string>
+    <string name="joined_phone">%1$s linked another phone</string>
+    <string name="joined_phone_mine">Another phone was linked to your profile</string>
+    <string name="joined_text">Don\'t know who this is? Whoever started the family can remove them on the family page.</string>
     <string name="members">Members</string>
     <string name="members_count">Members (%1$d)</string>
     <string name="shown_above_dot">Shown above your dot on the map</string>
@@ -250,6 +269,7 @@
     <!-- Errors from Family and Photos -->
     <string name="no_free_code">Couldn\'t find a free family code. Try again.</string>
     <string name="no_family_with_code">No family with the code %1$s.</string>
+    <string name="code_changed">The code %1$s doesn\'t work anymore. Ask your family for the new one.</string>
     <string name="name_already_taken">That name is already taken.</string>
     <string name="cant_read_picture">Couldn\'t read that picture.</string>
 

@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.google.firebase.FirebaseException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -74,8 +75,8 @@ import kotlinx.coroutines.launch
 // page, which the family already knows: the name and code, the members, you, and Leave at the bottom.
 @Composable
 fun FamilyPage(
-    code: String,
-    canRename: Boolean,
+    code: String, // the one that lets someone in now (Family.joinCode)
+    isCreator: Boolean, // may rename the family, change its code and remove people
     people: List<Person>,
     now: Long,
     onBack: () -> Unit,
@@ -92,7 +93,9 @@ fun FamilyPage(
     var myPhone by remember { mutableStateOf(Family.savedPhone(context)) }
     var editMyPhone by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
-    var copied by remember { mutableStateOf(false) }
+    var confirmChange by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<Person?>(null) }
+    var newCode by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     // The pairing state is saveable: a code on screen is what the other phone is typing, so a rotation
@@ -112,7 +115,8 @@ fun FamilyPage(
             try {
                 action()
             } catch (e: Exception) {
-                problem = e.message ?: context.getString(R.string.something_wrong_connection)
+                // Firebase's own words are for programmers ("Failed to get document from server").
+                problem = e.message?.takeIf { e !is FirebaseException } ?: context.getString(R.string.something_wrong_connection)
             } finally {
                 busy = false
             }
@@ -158,43 +162,16 @@ fun FamilyPage(
                         style = MaterialTheme.typography.headlineLarge,
                         textAlign = TextAlign.Center,
                     )
-                    if (canRename) {
+                    if (isCreator) {
                         IconButton(onClick = { editFamilyName = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.change_family_name), tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
-                // Tap the code to copy it, for pasting into a chat.
-                val copyHint = stringResource(R.string.copy_hint)
-                Text(
-                    code,
-                    style = MaterialTheme.typography.displayMedium,
-                    color = if (copied) colors.primary else colors.onSurface,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .heightIn(min = 48.dp)
-                        .clickable(onClickLabel = copyHint) {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Mogar family code", code))
-                            copied = true
-                        }
-                        .semantics { role = Role.Button }
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-                LaunchedEffect(copied) {
-                    if (copied) {
-                        delay(1500)
-                        copied = false
-                    }
+                CopyCode(code, stringResource(R.string.code_hint))
+                if (isCreator) {
+                    TextButton(onClick = { confirmChange = true }, enabled = !busy) { Text(stringResource(R.string.change_code)) }
                 }
-                Text(
-                    if (copied) stringResource(R.string.copied) else stringResource(R.string.code_hint),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = MaterialTheme.typography.bodySmall.fontWeight),
-                    color = colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
             }
 
             Column(
@@ -210,7 +187,7 @@ fun FamilyPage(
                         contentPadding = PaddingValues(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        groupedPeopleItems(people, now, onPick)
+                        groupedPeopleItems(people, now, onPick, onRemove = if (isCreator) { { removing = it } } else null)
                     }
                 }
 
@@ -381,6 +358,76 @@ fun FamilyPage(
         )
     }
 
+    // Changing the code, alone or by removing someone: ask, then show the new one.
+    if (confirmChange || removing != null) {
+        val person = removing
+        // A phone of my own profile, not a person (see onRemove in groupedPeopleItems).
+        val aPhone = person != null && (person.name.isBlank() ||
+            person.member.personId != null && person.member.personId == me?.member?.personId)
+        fun dismiss() { confirmChange = false; removing = null; problem = null }
+        AlertDialog(
+            onDismissRequest = { if (!busy) dismiss() },
+            containerColor = colors.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = {
+                Text(
+                    when {
+                        person == null -> stringResource(R.string.change_code_q)
+                        aPhone -> stringResource(R.string.remove_phone_q)
+                        else -> stringResource(R.string.remove_person_q, person.name)
+                    },
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            when {
+                                person == null -> R.string.change_code_text
+                                aPhone -> R.string.remove_phone_text
+                                else -> R.string.remove_person_text
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                    problem?.let { Text(it, color = colors.error, modifier = Modifier.padding(top = 8.dp)) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        attempt {
+                            newCode = Family.changeCode(context, removing = person?.uid)
+                            dismiss()
+                        }
+                    },
+                ) {
+                    if (person == null) Text(stringResource(if (busy) R.string.working else R.string.change_code))
+                    else Text(stringResource(if (busy) R.string.removing else R.string.remove), color = colors.error)
+                }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { dismiss() }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    newCode?.let { fresh ->
+        AlertDialog(
+            onDismissRequest = { newCode = null },
+            containerColor = colors.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text(stringResource(R.string.new_code_title), style = MaterialTheme.typography.headlineMedium) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CopyCode(fresh, stringResource(R.string.new_code_text))
+                }
+            },
+            confirmButton = { TextButton(onClick = { newCode = null }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+
     if (pairStep == PairStep.CHOOSE) {
         AlertDialog(
             onDismissRequest = { pairStep = null },
@@ -463,6 +510,44 @@ fun FamilyPage(
 }
 
 private enum class PairStep { CHOOSE, SHOW, ENTER }
+
+// The family code, large. Tap it to copy, for pasting into a chat; the line under it says so.
+@Composable
+private fun CopyCode(code: String, hint: String) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var copied by remember(code) { mutableStateOf(false) }
+    val copyHint = stringResource(R.string.copy_hint)
+    Text(
+        code,
+        style = MaterialTheme.typography.displayMedium,
+        color = if (copied) colors.primary else colors.onSurface,
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .clip(MaterialTheme.shapes.small)
+            .heightIn(min = 48.dp)
+            .clickable(onClickLabel = copyHint) {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mogar family code", code))
+                copied = true
+            }
+            .semantics { role = Role.Button }
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+    )
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+    Text(
+        if (copied) stringResource(R.string.copied) else hint,
+        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = MaterialTheme.typography.bodySmall.fontWeight),
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
 
 // The box for the phone number: "+63" fixed, ten digits typed, Save with the field empty removes it.
 @Composable

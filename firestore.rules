@@ -3,10 +3,18 @@ rules_version = '2';
 // Who can see what in Mogar. Deploy with `firebase deploy --only firestore:rules`
 // (or paste into Firebase console > Firestore Database > Rules > Publish).
 //
-//   families/{code}                  anyone signed in can check a code exists (to join) or make a new one;
+// A family lives for good at its first code: its address. Changing the code changes only what gets a
+// new phone in, so nobody already in the family has to move (M's calls, 2026-12-24).
+//
+//   families/{family}                anyone signed in can check one exists (to join) or make a new one;
 //                                    its creator renames it, hands it on, or deletes it as the last to leave
-//   families/{code}/members/{uid}    only members of that family can read it; you can only write your own;
-//                                    another member may delete it 14 days after its last check-in
+//   families/{family}/members/{uid}  only members of that family can read it; you can only write your own;
+//                                    its creator may remove anyone; another member may delete it 14 days
+//                                    after its last check-in
+//   families/{family}/private/joinCode  the current code, once it has been changed; members read it, the
+//                                    creator writes it. Not on the family itself, which anyone can read:
+//                                    someone removed would read the new code there
+//   codes/{code}                     whose code that is, once changed; anyone signed in can look one up
 //   pairs/{code}                     a one-time code linking a second phone to an existing member's
 //                                    personId; anyone signed in can check one, only its own family's
 //                                    member can create one, and it can only move from unconsumed to
@@ -20,8 +28,39 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isMember(code) {
-      return exists(/databases/$(database)/documents/families/$(code)/members/$(request.auth.uid));
+    function isMember(family) {
+      return exists(/databases/$(database)/documents/families/$(family)/members/$(request.auth.uid));
+    }
+
+    function isCreator(family) {
+      return get(/databases/$(database)/documents/families/$(family)).data.createdBy == request.auth.uid;
+    }
+
+    // Who may make a member record. In a family that has never changed its code: anyone who knows its
+    // address, which is that code. This is also all that an app older than the change can do. Once the
+    // code has been changed, the record has to carry the current one, or the pairing code that let it
+    // in. A removed phone knows neither, so it cannot write itself back, whatever app it runs.
+    function mayJoin(family) {
+      return !exists(/databases/$(database)/documents/families/$(family)/private/joinCode)
+        || knowsCode(family)
+        || pairedIn(family);
+    }
+
+    function knowsCode(family) {
+      return 'joinCode' in request.resource.data
+        && request.resource.data.joinCode
+          == get(/databases/$(database)/documents/families/$(family)/private/joinCode).data.code;
+    }
+
+    // The pairing code has to be used up by this same write, so one used before is no way back in (the
+    // pairs rules below let a code be used only once), and whoever made it has to be in the family
+    // still, so one made before a removal is not either.
+    function pairedIn(family) {
+      let pair = /databases/$(database)/documents/pairs/$(request.resource.data.joinPair);
+      return get(pair).data.familyCode == family
+        && getAfter(pair).data.consumedAt == request.time
+        && getAfter(pair).data.consumedByUid == request.auth.uid
+        && exists(/databases/$(database)/documents/families/$(family)/members/$(get(pair).data.createdByUid));
     }
 
     // A member record's seenAt can only ever be the server's own time of this write, so no phone can
@@ -34,22 +73,29 @@ service cloud.firestore {
             && request.resource.data.seenAt == resource.data.seenAt);
     }
 
-    match /families/{code} {
-      // "get" is one family by its code. Listing every family is not allowed.
+    match /families/{family} {
+      // "get" is one family by its address. Listing every family is not allowed.
       allow get: if signedIn();
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
+      // Not on another family's current code: whoever typed that code would find this one.
+      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid
+        && !exists(/databases/$(database)/documents/codes/$(family));
       // Only whoever made the family can change its name, or hand the family on to another member
       // when leaving. Nothing else about it changes.
       allow update: if signedIn() && resource.data.createdBy == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'createdBy'])
-        && exists(/databases/$(database)/documents/families/$(code)/members/$(request.resource.data.createdBy));
+        && exists(/databases/$(database)/documents/families/$(family)/members/$(request.resource.data.createdBy));
       // The last one to leave is always the creator (it's handed on), and takes the family with them.
       allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
 
       match /members/{uid} {
-        allow read: if signedIn() && isMember(code);
-        allow create, update: if signedIn() && request.auth.uid == uid
-          && exists(/databases/$(database)/documents/families/$(code))
+        allow read: if signedIn() && isMember(family);
+        allow create: if signedIn() && request.auth.uid == uid
+          && exists(/databases/$(database)/documents/families/$(family))
+          && seenAtHonest()
+          && mayJoin(family);
+        // A record already there needs no code: a phone on an older app keeps sharing after a change.
+        allow update: if signedIn() && request.auth.uid == uid
+          && exists(/databases/$(database)/documents/families/$(family))
           && seenAtHonest();
         // Your own record, always. Someone else's in your family only once it has expired: no
         // write from that phone for 14 days, by the server's clock (seenAt is stamped by the server
@@ -57,11 +103,39 @@ service cloud.firestore {
         // cleared, since Android runs no code on uninstall. A record with no seenAt (a phone still
         // on 0.15.3 or older) can never be deleted this way. Keep the 14 in step with
         // Expiry.EXPIRE_DAYS in the app, which decides when to try.
+        // The family's creator may delete anyone's: that is removing them. The app changes the code in
+        // the same write, without which they could simply join again.
         allow delete: if signedIn() && (request.auth.uid == uid
-          || (isMember(code)
-              && 'seenAt' in resource.data
-              && resource.data.seenAt < request.time - duration.value(14, 'd')));
+          || ('seenAt' in resource.data
+              && resource.data.seenAt < request.time - duration.value(14, 'd')
+              && isMember(family))
+          || isCreator(family));
       }
+
+      match /private/joinCode {
+        allow get: if signedIn() && isMember(family);
+        // The code and its lookup are only ever written together, so neither can point at nothing.
+        allow create, update: if signedIn() && isCreator(family)
+          && request.resource.data.keys().hasOnly(['code', 'changedAt'])
+          && request.resource.data.code.matches('^[A-HJ-NP-Z]{6}$')
+          && request.resource.data.changedAt == request.time
+          && getAfter(/databases/$(database)/documents/codes/$(request.resource.data.code)).data.family == family;
+        // Only along with the family. Dropped on its own, the first code would let people in again.
+        allow delete: if signedIn() && isCreator(family)
+          && !existsAfter(/databases/$(database)/documents/families/$(family));
+      }
+    }
+
+    // Which family a typed code belongs to. No "list", and no "update": a code is made for one family
+    // by its creator and never moves to another. Not on another family's address, which would send the
+    // people joining that family here instead.
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && isCreator(request.resource.data.family)
+        && request.resource.data.keys().hasOnly(['family'])
+        && !exists(/databases/$(database)/documents/families/$(code))
+        && getAfter(/databases/$(database)/documents/families/$(request.resource.data.family)/private/joinCode).data.code == code;
+      allow delete: if signedIn() && isCreator(resource.data.family);
     }
 
     // A pairing code: minted by a phone already in a family, read by the phone redeeming it (which

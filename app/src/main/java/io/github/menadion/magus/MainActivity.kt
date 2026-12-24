@@ -300,7 +300,18 @@ class MainActivity : ComponentActivity() {
             MogarTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var code by remember { mutableStateOf(Family.savedCode(this)) }
-                    val familyCode = code
+                    val removedFrom = Family.removedFrom(this)
+                    val familyCode = if (removedFrom == null) code else null
+                    // Put out of the family: said once, over the start screen (M's call, 2026-12-24).
+                    if (removedFrom != null) {
+                        val seen = { code = null; Family.removalSeen(this) }
+                        AlertDialog(
+                            onDismissRequest = seen,
+                            title = { Text(stringResource(R.string.removed_title)) },
+                            text = { Text(stringResource(R.string.removed_text, removedFrom)) },
+                            confirmButton = { TextButton(onClick = seen) { Text(stringResource(R.string.ok)) } },
+                        )
+                    }
                     if (familyCode == null) {
                         SetupScreen(onDone = { code = Family.savedCode(this) })
                     } else {
@@ -360,6 +371,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     var familyName by remember { mutableStateOf(Family.savedFamilyName(context)) }
     var familyCreator by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var joinNotice by remember { mutableStateOf<String?>(null) }
     var me by remember { mutableStateOf<Member?>(null) }
     var showList by remember { mutableStateOf(false) }
     // Heights of the floating cards, so the camera can aim at the gap between them.
@@ -397,10 +409,12 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             if (name != null) familyName = name
             familyCreator = createdBy
         }
+        val codeWatch = Family.listenJoinCode(context)
         onDispose {
             FamilySharingNotifier.setScreenOpen(false)
             registration?.remove()
             nameWatch?.remove()
+            codeWatch?.remove()
         }
     }
 
@@ -420,9 +434,17 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     // it is the only place that says so.
     LaunchedEffect(notice) {
         if (notice != null) {
-            delay(3000)
+            delay(if (notice == joinNotice) 8_000 else 3000)
             notice = null
         }
+    }
+
+    // Someone joined and notifications are off, so it is said here, and for longer: it is the only
+    // place that says it.
+    LaunchedEffect(JoinNotices.onMap) {
+        joinNotice = JoinNotices.onMap ?: return@LaunchedEffect
+        notice = joinNotice
+        JoinNotices.onMap = null
     }
 
     // The weather's loading bar: up while the frames are looked up or any weather tile is coming
@@ -743,8 +765,8 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         if (showFamilyPage) {
             BackHandler { showFamilyPage = false }
             FamilyPage(
-                code = code,
-                canRename = familyCreator != null && familyCreator == myUid,
+                code = Family.joinCode(context) ?: code,
+                isCreator = familyCreator != null && familyCreator == myUid,
                 people = people,
                 now = now,
                 onBack = { showFamilyPage = false },

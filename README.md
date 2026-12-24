@@ -55,7 +55,8 @@ uses my Firebase project, see [Privacy](#privacy).
 ## What it does
 
 - **One family, one code.** Someone starts a family and gets a code. Everyone else types the
-  code once.
+  code once. Whoever started the family can change the code, or remove someone, which changes it
+  too. The old code stops working, and everyone still in the family stays in.
 - **A dot per person.** Green while sharing, grey when someone switched sharing off, hollow
   when their phone has gone quiet for fifteen minutes. Tap a dot for last seen and battery.
 - **Sharing in the background.** Locations go up every five minutes, with a permanent
@@ -81,9 +82,9 @@ The release APK uses a Firebase project I own, so I can technically read every f
 I don't look at locations. I read only the feedback people send from Settings and the
 settings-page reports phones can opt in to. Families can't see each other.
 
-Leaving a family in the app deletes your record from it: name, location and trail, picture,
-phone number. If you would rather not trust any of this, [build it yourself](#building-it-yourself)
-and the data is yours alone.
+Leaving a family in the app, or being removed from it, deletes your record from it: name,
+location and trail, picture, phone number. If you would rather not trust any of this,
+[build it yourself](#building-it-yourself) and the data is yours alone.
 
 ## Installing
 

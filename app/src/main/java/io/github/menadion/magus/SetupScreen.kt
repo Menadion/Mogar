@@ -51,7 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.google.firebase.FirebaseException
 import kotlinx.coroutines.launch
 
 private enum class SetupMode { START, JOIN, PAIR }
@@ -102,11 +106,19 @@ fun SetupScreen(onDone: () -> Unit) {
                 action()
                 onDone()
             } catch (e: Exception) {
-                problem = e.message ?: context.getString(R.string.something_wrong_try_again)
+                // Firebase's own words are for programmers ("client is offline", "PERMISSION_DENIED").
+                problem = if (e is FirebaseException) context.getString(R.string.something_wrong_connection)
+                else e.message ?: context.getString(R.string.something_wrong_try_again)
             } finally {
                 busy = false
             }
         }
+    }
+
+    // What went wrong, in the open card right above the button that was tapped. Under the cards it was
+    // off the screen, and the button looked as if it did nothing (seen 2026-12-24 with an old code).
+    val problemLine = @Composable {
+        problem?.let { Text(it, color = colors.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
@@ -163,7 +175,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     subtitle = stringResource(R.string.start_family_subtitle),
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     selected = mode == SetupMode.START,
-                    onSelect = { mode = SetupMode.START },
+                    onSelect = { mode = SetupMode.START; problem = null },
                 ) {
                     OutlinedTextField(
                         value = familyName,
@@ -176,6 +188,7 @@ fun SetupScreen(onDone: () -> Unit) {
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    problemLine()
                     Button(
                         onClick = { attempt { Family.create(context, name.trim(), familyName.trim(), Phone.store(phone)) } },
                         enabled = !busy && name.isNotBlank() && familyName.isNotBlank(),
@@ -188,7 +201,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     subtitle = stringResource(R.string.join_family_subtitle),
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
                     selected = mode == SetupMode.JOIN,
-                    onSelect = { mode = SetupMode.JOIN },
+                    onSelect = { mode = SetupMode.JOIN; problem = null },
                 ) {
                     OutlinedTextField(
                         value = code,
@@ -200,6 +213,7 @@ fun SetupScreen(onDone: () -> Unit) {
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    problemLine()
                     Button(
                         onClick = { attempt { Family.join(context, name.trim(), code, Phone.store(phone)) } },
                         enabled = !busy && name.isNotBlank() && code.length == 6,
@@ -212,7 +226,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     subtitle = stringResource(R.string.have_pairing_code_subtitle),
                     icon = { Icon(Icons.Default.Share, contentDescription = null) },
                     selected = mode == SetupMode.PAIR,
-                    onSelect = { mode = SetupMode.PAIR },
+                    onSelect = { mode = SetupMode.PAIR; problem = null },
                 ) {
                     OutlinedTextField(
                         value = pairCode,
@@ -224,6 +238,7 @@ fun SetupScreen(onDone: () -> Unit) {
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    problemLine()
                     Button(
                         onClick = { attempt { Family.redeemPairCode(context, pairCode) } },
                         enabled = !busy && pairCode.length == 6,
@@ -234,7 +249,6 @@ fun SetupScreen(onDone: () -> Unit) {
             }
 
             if (busy) Text(stringResource(R.string.working), modifier = Modifier.padding(top = 16.dp), color = colors.onSurfaceVariant)
-            problem?.let { Text(it, color = colors.error, modifier = Modifier.padding(top = 16.dp)) }
         }
     }
 }

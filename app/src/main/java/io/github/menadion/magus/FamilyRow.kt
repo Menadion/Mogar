@@ -261,8 +261,18 @@ fun FamilyList(people: List<Person>, now: Long, onPick: (String) -> Unit, onClos
 // row's own write clears its personId, which the snapshot listener reflects immediately, dropping
 // that child out of the group and disposing PairedChildRow mid-await. This Column's own scope
 // survives that -- its key is the anchor's uid, unaffected by one of its children unpairing.
-fun LazyListScope.groupedPeopleItems(people: List<Person>, now: Long, onPick: (String) -> Unit) {
+//
+// onRemove is only given on the family page of whoever made the family: an 'X' on every person but
+// yourself, and on your own profile's other phones, which are removed one at a time. Another person's
+// phones have none of their own, since removing the person takes them all.
+fun LazyListScope.groupedPeopleItems(
+    people: List<Person>,
+    now: Long,
+    onPick: (String) -> Unit,
+    onRemove: ((Person) -> Unit)? = null,
+) {
     val myUid = FirebaseAuth.getInstance().currentUser?.uid
+    val myPersonId = people.firstOrNull { it.isYou }?.member?.personId
     val groups = groupPeople(people)
     items(groups, key = { it.anchor.uid }) { group ->
         Column {
@@ -272,11 +282,14 @@ fun LazyListScope.groupedPeopleItems(people: List<Person>, now: Long, onPick: (S
             PersonRow(
                 group.anchor, now, onPick = { onPick(group.anchor.uid) },
                 childCount = group.children.size, expanded = expanded, onToggleExpand = { expanded = !expanded },
+                onRemove = if (onRemove == null || group.anchor.isYou) null else { { onRemove(group.anchor) } },
             )
             if (expanded) {
                 for (child in group.children) {
                     PairedChildRow(
                         child, isMine = child.uid == myUid,
+                        onRemove = if (onRemove == null || myPersonId == null || child.member.personId != myPersonId) null
+                        else { { onRemove(child) } },
                         onUnpair = { scope.launch { runCatching { Family.unpair(context) }.onFailure { Log.w("Mogar", "unpair failed", it) } } },
                     )
                 }
@@ -293,6 +306,7 @@ fun PersonRow(
     childCount: Int = 0,
     expanded: Boolean = false,
     onToggleExpand: () -> Unit = {},
+    onRemove: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val state = person.state(now)
@@ -332,8 +346,18 @@ fun PersonRow(
                         tint = colors.onSurfaceVariant,
                     )
                 }
-            } else {
+            } else if (onRemove == null) {
                 Icon(Icons.Default.LocationOn, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
+            }
+            if (onRemove != null) {
+                IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(R.string.remove_person, person.name.ifBlank { stringResource(R.string.paired_device) }),
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -341,10 +365,11 @@ fun PersonRow(
 
 // One other phone under the same profile: no avatar or name (nothing to tell it apart by), just
 // its model, smaller and indented. The 'X' only shows when this row is this phone's own -- the
-// rules let a phone write only its own member doc, so unpairing someone else's is not possible.
+// rules let a phone write only its own member doc, so unpairing someone else's is not possible. For
+// whoever made the family it is on their other phones too, and removes that phone (onRemove).
 // onUnpair runs in the caller's scope, not this row's own -- see groupedPeopleItems.
 @Composable
-private fun PairedChildRow(child: Person, isMine: Boolean, onUnpair: () -> Unit) {
+private fun PairedChildRow(child: Person, isMine: Boolean, onUnpair: () -> Unit, onRemove: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     var confirmUnpair by remember { mutableStateOf(false) }
     val label = Diagnostics.phoneModel(child.member.diag) ?: stringResource(R.string.paired_device)
@@ -363,6 +388,10 @@ private fun PairedChildRow(child: Person, isMine: Boolean, onUnpair: () -> Unit)
         if (isMine) {
             IconButton(onClick = { confirmUnpair = true }, modifier = Modifier.size(28.dp)) {
                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.unpair_device), tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
+            }
+        } else if (onRemove != null) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.remove_person, label), tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
             }
         }
     }

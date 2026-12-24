@@ -110,6 +110,7 @@ object FamilySharingNotifier {
 
     @Volatile var latestSharers: List<ActiveSharer> = emptyList()
     @Volatile private var screenOpen: Boolean = false
+    val isScreenOpen get() = screenOpen
 
     private val tracker = SharerTracker()
     private val recheckHandler by lazy { Handler(Looper.getMainLooper()) }
