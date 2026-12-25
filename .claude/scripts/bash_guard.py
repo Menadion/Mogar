@@ -23,15 +23,10 @@ checks; "allow" would let it skip them. If any other check also fires, it denies
 Only one hook may change a command (the docs do not say which change wins when two do);
 claude-mem's PreToolUse hook passes `updatedInput` through but never sets it (checked 17.2.4).
 
-**And a quoted heredoc fed to `py`, `python` or `cat` is moved into a file** (2026-12-06). The Bash
-tool collapses `\\` to `\` in the command text on its way to bash (measured: `"a\\nb"` in a
-`py - <<'PY'` heredoc printed length 3, not 4), and heredocs of 100+ lines fail to parse about
-half the time (10 of 22 since 2026-09-27). The hook sees the command before the collapse, so it
-writes each body exactly as written to `%TEMP%/claude-heredoc/<hash>.txt` and puts `< "file"` in
-place of `<<'X' ... X`. With a quoted delimiter bash takes the body literally, so the input is the
-same. Unquoted heredocs (which expand `$`), a line with two heredocs, and a heredoc with no closing
-line are left alone. Files older than a day are removed on the next rewrite. It runs before the
-other checks, so a `cd` in the same command is still corrected and a second problem still denied.
+**It no longer moves heredocs into a file** (2026-12-06 to 2026-12-25). That worked around the Bash
+tool collapsing `\\` to `\`, which Claude Code fixed in 2.1.340: 0 of 35 unrewritten 100+ line
+heredocs failed to parse on 2.1.354 and later, against 53 of 114 up to 2.1.325. The rewrite is in
+git before this date, and `python-heredoc` in failure_kinds.json shows it if the trap returns.
 
 **And a device path handed to adb gets its leading slash doubled** (2026-12-20). Git Bash rewrites
 an argument starting with `/` into a Windows path before adb.exe sees it, so `adb shell cat
@@ -57,7 +52,6 @@ This is a per-repo copy of Engine-Room's .claude/scripts/bash_guard.py (carried 
 session rooted in this repo, away from the laptop, is still guarded). Keep the two in sync.
 """
 
-import hashlib
 import json
 import os
 import re
@@ -221,65 +215,6 @@ def check(text, allow_cd):
     return None
 
 
-HEREDOC_LINE = re.compile(r"(?<!<)<<(-?)\s*(['\"])([A-Za-z_][A-Za-z0-9_]*)\2")
-HEREDOC_USER = re.compile(r"\bpy\b|python|\bcat\b")
-HEREDOC_DIR = os.path.join(os.environ.get("TEMP") or os.environ.get("TMP") or os.path.expanduser("~"),
-                           "claude-heredoc")
-FIXED_HEREDOC = (
-    "bash_guard corrected this command: its heredoc body was saved to a file and the command reads "
-    "that file instead (`< \"file\"` in place of `<<'X' ... X`). The Bash tool collapses backslashes "
-    "in the command text before bash runs it, and long heredocs fail to parse; the saved file keeps "
-    "every character as written. Next time write the script with the Write tool and run `py <path>`."
-)
-
-
-def rewrite_heredocs(cmd):
-    """Move each quoted-delimiter heredoc fed to py/python/cat into a file, read it back with `<`.
-
-    A quoted delimiter (`<<'X'`) means bash takes the body literally, so `< "file"` holding the same
-    text is the same input. Unquoted heredocs expand `$` and are left alone, as is any line with two
-    heredocs on it. A heredoc with no closing line leaves the whole command unchanged. Returns the new
-    command, or None when nothing was rewritten."""
-    lines = cmd.split("\n")
-    out, i, changed = [], 0, False
-    while i < len(lines):
-        ln = lines[i]
-        marks = list(HEREDOC_LINE.finditer(ln))
-        if len(marks) != 1 or not HEREDOC_USER.search(ln[: marks[0].start()]):
-            out.append(ln)
-            i += 1
-            continue
-        m = marks[0]
-        tabs, end = m.group(1) == "-", m.group(3)
-        body, j = [], i + 1
-        while j < len(lines) and (lines[j].lstrip("\t") if tabs else lines[j]) != end:
-            body.append(lines[j].lstrip("\t") if tabs else lines[j])
-            j += 1
-        if j == len(lines):
-            return None  # no closing line: do not guess
-        text = "\n".join(body) + "\n"
-        os.makedirs(HEREDOC_DIR, exist_ok=True)
-        path = os.path.join(HEREDOC_DIR, hashlib.sha1(text.encode("utf-8")).hexdigest()[:16] + ".txt")
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        out.append(ln[: m.start()] + '< "' + path.replace("\\", "/") + '"' + ln[m.end():])
-        i, changed = j + 1, True
-    return "\n".join(out) if changed else None
-
-
-def clean_heredoc_dir():
-    """Drop saved heredoc files older than a day; a failure here never matters."""
-    try:
-        import time
-        cutoff = time.time() - 86400
-        for name in os.listdir(HEREDOC_DIR):
-            p = os.path.join(HEREDOC_DIR, name)
-            if os.path.getmtime(p) < cutoff:
-                os.remove(p)
-    except OSError:
-        pass
-
-
 ADB_HEAD = re.compile(
     r"""(?:^|[;&|(`]|\$\()\s*(?:(?:do|then|else|time|!|\{)\s+)*(?:[A-Za-z_]\w*=\S*\s+)*"""
     r"""(["']?)(?:[^\s;|&"']*?\badb(?:\.exe)?|\$\{?[A-Za-z_]*ADB[A-Za-z_]*\}?)\1(?=\s)""",
@@ -376,11 +311,6 @@ def main():
         tool_input = data.get("tool_input") or {}
         command = tool_input.get("command") or ""
         new, notes = command, []
-        rewritten = rewrite_heredocs(command)
-        if rewritten is not None:
-            new = rewritten
-            notes.append(FIXED_HEREDOC)
-            clean_heredoc_dir()
         adb_fixed = rewrite_adb_paths(new)
         if adb_fixed is not None:
             new = adb_fixed
