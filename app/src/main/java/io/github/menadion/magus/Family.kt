@@ -401,7 +401,12 @@ object Family {
 
     // Joins an existing family. Fails if no family has that code, or has it no longer. A code that has
     // a lookup is a changed one; any other is the address itself, which works until the first change.
-    suspend fun join(context: Context, name: String, typedCode: String, phone: String? = null) {
+    //
+    // A name someone there already has gets a number ("Mamie 2") instead of a refusal (M's call,
+    // 2026-12-26): a phone that was reinstalled is a new member to the family, and its old record holds
+    // the name for up to 14 days. Only members can read the names, so the record goes in first.
+    // Returns the name they got.
+    suspend fun join(context: Context, name: String, typedCode: String, phone: String? = null): String {
         val reserved = context.getString(R.string.you)
         if (isNameTaken(name, emptyList(), reserved)) {
             error(context.getString(R.string.name_already_taken))
@@ -421,18 +426,17 @@ object Family {
             if (!e.refused) throw e
             error(context.getString(R.string.code_changed, typed))
         }
-        val docs = try {
-            family.collection("members").get(Source.SERVER).await().documents
+        val joinedAs = try {
+            val docs = family.collection("members").get(Source.SERVER).await().documents
+            val free = freeName(name, docs.filter { it.id != uid }.mapNotNull { it.getString("name") }, reserved)
+            if (free != name) writeNow { it.stampUpdate(memberRef, mapOf("name" to free)) }
+            free
         } catch (e: Exception) {
             runCatching { memberRef.delete().await() }
             throw e
         }
-        val otherNames = docs.filter { it.id != uid }.mapNotNull { it.getString("name") }
-        if (isNameTaken(name, otherNames, reserved)) {
-            runCatching { memberRef.delete().await() }
-            error(context.getString(R.string.name_already_taken))
-        }
-        save(context, name, code, found.getString("name"), phone, joinCode = if (changedTo != null) typed else null)
+        save(context, joinedAs, code, found.getString("name"), phone, joinCode = if (changedTo != null) typed else null)
+        return joinedAs
     }
 
     private val FirebaseFirestoreException.refused get() = code == FirebaseFirestoreException.Code.PERMISSION_DENIED

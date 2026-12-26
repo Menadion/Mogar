@@ -100,13 +100,25 @@ fun SetupScreen(onDone: () -> Unit) {
         )
     }
 
+    // Joined, but under another name than they typed. Said here, before the map: the permission
+    // questions come up with the map and would cover it (seen 2026-12-26).
+    var joinedAs by remember { mutableStateOf<String?>(null) }
+    joinedAs?.let { given ->
+        AlertDialog(
+            onDismissRequest = onDone,
+            title = { Text(stringResource(R.string.joined_as_title, given)) },
+            text = { Text(stringResource(R.string.joined_as_text, name.trim())) },
+            confirmButton = { TextButton(onClick = onDone) { Text(stringResource(R.string.continue_label)) } },
+        )
+    }
+
     fun attempt(action: suspend () -> Unit) {
         busy = true
         problem = null
         scope.launch {
             try {
                 withTimeout(Family.ANSWER_WITHIN_MS) { action() }
-                onDone()
+                if (joinedAs == null) onDone()
             } catch (e: TimeoutCancellationException) {
                 problem = context.getString(R.string.something_wrong_connection)
             } catch (e: Exception) {
@@ -219,7 +231,12 @@ fun SetupScreen(onDone: () -> Unit) {
                     )
                     problemLine()
                     Button(
-                        onClick = { attempt { Family.join(context, name.trim(), code, Phone.store(phone)) } },
+                        onClick = {
+                            attempt {
+                                val given = Family.join(context, name.trim(), code, Phone.store(phone))
+                                if (given != name.trim()) joinedAs = given
+                            }
+                        },
                         enabled = !busy && name.isNotBlank() && code.length == 6 && Phone.complete(phone),
                         shape = CircleShape,
                         modifier = Modifier.fillMaxWidth().height(52.dp),

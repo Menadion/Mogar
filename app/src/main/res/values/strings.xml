@@ -272,6 +272,8 @@
     <string name="no_family_with_code">No family with the code %1$s.</string>
     <string name="code_changed">The code %1$s doesn\'t work anymore. Ask your family for the new one.</string>
     <string name="name_already_taken">That name is already taken.</string>
+    <string name="joined_as_title">You joined as %1$s</string>
+    <string name="joined_as_text">Someone in this family already has the name %1$s. You can change yours on the family page.</string>
     <string name="cant_read_picture">Couldn\'t read that picture.</string>
 
     <!-- Pairing a second phone to the same person -->

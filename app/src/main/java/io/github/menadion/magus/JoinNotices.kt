@@ -23,7 +23,9 @@ fun newcomers(known: Set<String>, members: List<Member>, myUid: String): List<Ne
         else members.filter { it.uid != new.uid && it.personId == new.personId }.sortedBy { it.pairedAtMillis ?: -1L }
         Newcomer(
             uid = new.uid,
-            name = new.name,
+            // The name they are about to have: joining gives a held name a number a moment after the
+            // record appears, and "Mamie joined" would point at the Mamie already here.
+            name = Family.freeName(new.name, members.filter { it.uid != new.uid }.map { it.name }),
             linkedTo = sameProfile.firstOrNull { it.name.isNotBlank() }?.name,
             mine = myPersonId != null && new.personId == myPersonId,
         )

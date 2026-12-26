@@ -58,6 +58,14 @@ class FamilyCodeTest {
     // Who counts as having joined
 
     private val home = listOf(member("me", "Kai", "p-me"), member("mum", "Mum", "p-mum"), member("dad", "Dad"))
+
+    // Someone joining under a held name has it for a moment before they get "Mum 2".
+    @Test fun aNewcomerWithAHeldNameIsAnnouncedUnderTheNameTheyGet() {
+        val known = setOf("me", "mum", "dad")
+        assertEquals("Mum 2", newcomers(known, home + member("again", "Mum"), "me").single().name)
+        assertEquals("Mum 2", newcomers(known, home + member("again", "Mum 2"), "me").single().name)
+        assertEquals("Lola", newcomers(known, home + member("new", "Lola"), "me").single().name)
+    }
     private val known = setOf("me", "mum", "dad")
 
     @Test fun nobodyNewIsNoNews() {
