@@ -99,6 +99,8 @@ fun FamilyPage(
     var removing by remember { mutableStateOf<Person?>(null) }
     var newCode by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // Any save here sets busy; only a picture on its way may say "Uploading".
+    var uploading by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     // The pairing state is saveable: a code on screen is what the other phone is typing, so a rotation
     // must not lose it. generatePairCode runs on the button tap, so a restored dialog never mints a second.
@@ -133,8 +135,13 @@ fun FamilyPage(
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             attempt {
-                val bytes = withContext(Dispatchers.IO) { Photos.shrink(context, uri) }
-                Family.setPhoto(context, bytes)
+                uploading = true
+                try {
+                    val bytes = withContext(Dispatchers.IO) { Photos.shrink(context, uri) }
+                    Family.setPhoto(context, bytes)
+                } finally {
+                    uploading = false
+                }
             }
         }
     }
@@ -248,7 +255,7 @@ fun FamilyPage(
                             onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             enabled = !busy,
                             modifier = Modifier.weight(1f),
-                        ) { Text(stringResource(if (busy) R.string.uploading_picture else R.string.change_picture), textAlign = TextAlign.Center) }
+                        ) { Text(stringResource(if (uploading) R.string.uploading_picture else R.string.change_picture), textAlign = TextAlign.Center) }
                     }
                     if (myPhoto != null) {
                         TextButton(
