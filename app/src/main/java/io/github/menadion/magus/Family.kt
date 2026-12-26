@@ -16,12 +16,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.Transaction
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -86,6 +89,23 @@ object Family {
     private fun DocumentReference.stampSet(fields: Map<String, Any?>, merge: Boolean = true): Task<Void> =
         if (merge) set(stamp(fields), SetOptions.merge()) else set(stamp(fields))
     private fun DocumentReference.stampUpdate(fields: Map<String, Any?>): Task<Void> = update(stamp(fields))
+    private fun Transaction.stampSet(record: DocumentReference, fields: Map<String, Any?>, merge: Boolean = true): Transaction =
+        if (merge) set(record, stamp(fields), SetOptions.merge()) else set(record, stamp(fields))
+    private fun Transaction.stampUpdate(record: DocumentReference, fields: Map<String, Any?>): Transaction =
+        update(record, stamp(fields))
+
+    // The longest a screen waits for the server before it says there is no connection and lets go of
+    // its box (withTimeout, in FamilyPage and SetupScreen).
+    const val ANSWER_WITHIN_MS = 20_000L
+
+    // A write someone is waiting on, in a transaction. A plain write made with no signal is kept on the
+    // phone and sent whenever the signal is back, so one the screen had given up on, and said had
+    // failed, would still happen hours later. A transaction fails instead. It may also run twice, when
+    // the server's answer to the first got lost: whatever the rules would refuse a second time has to
+    // read first and see it is done.
+    private suspend fun writeNow(change: (Transaction) -> Unit) {
+        db.runTransaction { change(it); null }.await()
+    }
 
     // This phone's pairing, kept here as well as in Firestore, so a record cleared as expired can be
     // written back with its pairing (M's call, 2026-12-08). Firestore was the only copy before.
@@ -167,6 +187,56 @@ object Family {
         if (normalized == normalizeName(reserved)) return true
         return existingNames.any { normalizeName(it) == normalized }
     }
+
+    // base, or with the first number that makes it nobody else's: "Mamie", "Mamie 2", "Mamie 3".
+    fun freeName(base: String, existingNames: Collection<String>, reserved: String = "You"): String {
+        if (!isNameTaken(base, existingNames, reserved)) return base
+        return generateSequence(2) { it + 1 }
+            .map { n -> base.take(MEMBER_NAME_MAX - " $n".length).trimEnd() + " $n" }
+            .first { !isNameTaken(it, existingNames, reserved) }
+    }
+
+    // True when this phone's empty name is showing. A paired phone joins without one, since its row
+    // sits under the main phone's; once that is gone (left, expired, unpaired) the first of the phones
+    // left stands for the profile, on the map and in the list, with nothing written on it.
+    fun needsName(members: List<Member>, myUid: String?): Boolean {
+        val me = members.firstOrNull { it.uid == myUid } ?: return false
+        if (me.name.isNotBlank()) return false
+        val profile = members.filter { it.uid == me.uid || me.personId != null && it.personId == me.personId }
+        return profile.all { it.name.isBlank() } &&
+            profile.minWith(compareBy({ it.pairedAtMillis ?: -1L }, { it.uid })).uid == me.uid
+    }
+
+    // The name this phone would take, without a number yet: its own if it ever had one, else that of
+    // the profile it is linked to.
+    private fun ownName(context: Context, profileNames: List<String?>): String =
+        (listOf(savedName(context)) + profileNames + prefs(context).getString("profileName", null))
+            .firstOrNull { !it.isNullOrBlank() } ?: context.getString(R.string.phone_without_name)
+
+    private var triedNaming = false
+
+    // Run on every fresh list of the family. While the main phone is there its name is remembered, for
+    // the day it is gone and can't be read any more. On that day this phone takes it.
+    private fun keepName(context: Context, members: List<Member>, myUid: String?) {
+        val me = members.firstOrNull { it.uid == myUid } ?: return
+        if (me.name.isNotBlank()) return
+        if (!needsName(members, myUid)) {
+            val main = members.firstOrNull { me.personId != null && it.personId == me.personId && it.name.isNotBlank() }
+            if (main != null) prefs(context).edit().putString("profileName", main.name).apply()
+            return
+        }
+        val code = savedCode(context) ?: return
+        if (leaving || triedNaming) return
+        triedNaming = true
+        val name = freeName(
+            ownName(context, emptyList()), members.filter { it.uid != me.uid }.map { it.name }, context.getString(R.string.you),
+        )
+        // On the phone first: every location sent carries the name saved here.
+        prefs(context).edit().putString("name", name).apply()
+        db.collection("families").document(code).collection("members").document(me.uid)
+            .stampUpdate(mapOf("name" to name))
+            .addOnFailureListener { Log.w("Mogar", "could not name this phone", it) }
+    }
     fun savedPhone(context: Context): String? = prefs(context).getString("phone", null)
     fun savedSharingLabel(context: Context): String? = prefs(context).getString("sharingLabel", null)
     // The sharing switch lives here and nowhere else, so every screen and the phone's own location
@@ -213,7 +283,9 @@ object Family {
             .remove("personId")
             .remove("pairedChild")
             .remove("sharingLabel")
+            .remove("profileName")
             .apply()
+        triedNaming = false
         sharingState = true
         sharingLoaded = true
     }
@@ -227,6 +299,7 @@ object Family {
             .remove("personId")
             .remove("pairedChild")
             .remove("sharingLabel")
+            .remove("profileName")
             .putBoolean("sharing", true)
             .putBoolean("sharingOffByPhone", false)
             .apply()
@@ -246,12 +319,16 @@ object Family {
     // Tapping the pill is a real choice either way, so it clears the "Mogar switched this off"
     // flag: an off they chose themselves is never undone when the phone's location comes back.
     fun setSharing(context: Context, on: Boolean, label: String? = null) {
-        val clean = if (on) label?.trim()?.ifBlank { null }?.take(SharingReminders.LABEL_MAX) else null
         writeSharing(context, on, offByPhone = false)
+        pushSharing(context, on, saveLabel(context, if (on) label else null))
+    }
+
+    private fun saveLabel(context: Context, label: String?): String? {
+        val clean = label?.trim()?.ifBlank { null }?.take(SharingReminders.LABEL_MAX)
         prefs(context).edit().apply {
             if (clean == null) remove("sharingLabel") else putString("sharingLabel", clean)
         }.apply()
-        pushSharing(context, on, clean)
+        return clean
     }
 
     // Switches sharing off because this phone cannot report a position, and remembers that it was
@@ -261,10 +338,13 @@ object Family {
     // wantedOn: they have just tapped the pill on and the phone refused. Sharing is already off, so
     // there is nothing to switch, but the flag is still set: their wish stands, and the phone's
     // location coming back later honours it instead of making them tap again.
-    fun pauseForPhone(context: Context, wantedOn: Boolean = false) {
+    //
+    // The label stays saved on this phone, for resumeAfterPhone to put back with the rest. A new wish
+    // brings its own label, or none.
+    fun pauseForPhone(context: Context, wantedOn: Boolean = false, label: String? = null) {
         if (!isSharing(context) && !wantedOn) return
         writeSharing(context, on = false, offByPhone = true)
-        prefs(context).edit().remove("sharingLabel").apply()
+        if (wantedOn) saveLabel(context, label)
         pushSharing(context, false, null)
         ShareService.stop(context)
     }
@@ -280,6 +360,7 @@ object Family {
     }
 
     private fun pushSharing(context: Context, on: Boolean, label: String? = null) {
+        if (leaving) return // as sendLocation
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         db.collection("families").document(code).collection("members").document(uid)
@@ -305,10 +386,12 @@ object Family {
             val code = randomCode()
             val family = db.collection("families").document(code)
             if (!family.get().await().exists() && !lookupRef(code).get().await().exists()) {
-                family.set(
-                    mapOf("name" to familyName, "createdBy" to uid, "createdAt" to FieldValue.serverTimestamp())
-                ).await()
-                family.collection("members").document(uid).stampSet(memberFields(context, name, phone), merge = false).await()
+                writeNow { change ->
+                    if (change.get(family).getString("createdBy") != uid) {
+                        change.set(family, mapOf("name" to familyName, "createdBy" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                    }
+                }
+                writeNow { it.stampSet(family.collection("members").document(uid), memberFields(context, name, phone), merge = false) }
                 save(context, name, code, familyName, phone)
                 return code
             }
@@ -333,7 +416,7 @@ object Family {
         val memberRef = family.collection("members").document(uid)
         val proof = if (changedTo != null) mapOf("joinCode" to typed) else emptyMap()
         try {
-            memberRef.stampSet(memberFields(context, name, phone) + proof).await()
+            writeNow { it.stampSet(memberRef, memberFields(context, name, phone) + proof) }
         } catch (e: FirebaseFirestoreException) {
             if (!e.refused) throw e
             error(context.getString(R.string.code_changed, typed))
@@ -367,8 +450,8 @@ object Family {
         val code = savedCode(context) ?: return
         val uid = myId()
         val value: Any = phone ?: FieldValue.delete()
-        db.collection("families").document(code).collection("members").document(uid)
-            .stampSet(mapOf("phone" to value)).await()
+        val memberRef = db.collection("families").document(code).collection("members").document(uid)
+        writeNow { it.stampSet(memberRef, mapOf("phone" to value)) }
         prefs(context).edit().putString("phone", phone).apply()
     }
 
@@ -389,7 +472,7 @@ object Family {
         if (isNameTaken(name, otherNames, reserved)) {
             error(context.getString(R.string.name_already_taken))
         }
-        membersCol.document(uid).stampSet(mapOf("name" to name)).await()
+        writeNow { it.stampSet(membersCol.document(uid), mapOf("name" to name)) }
         prefs(context).edit().putString("name", name).apply()
     }
 
@@ -398,8 +481,8 @@ object Family {
         val code = savedCode(context) ?: return
         val uid = myId()
         val value: Any = if (bytes == null) FieldValue.delete() else Blob.fromBytes(bytes)
-        db.collection("families").document(code).collection("members").document(uid)
-            .stampSet(mapOf("photo" to value)).await()
+        val memberRef = db.collection("families").document(code).collection("members").document(uid)
+        writeNow { it.stampSet(memberRef, mapOf("photo" to value)) }
         cachePhoto(context, bytes)
     }
 
@@ -416,7 +499,7 @@ object Family {
     // Changes the family's name for everyone. Only its creator may; the rules check that too.
     suspend fun renameFamily(context: Context, name: String) {
         val code = savedCode(context) ?: return
-        db.collection("families").document(code).update("name", name).await()
+        writeNow { it.update(db.collection("families").document(code), "name", name) }
         prefs(context).edit().putString("familyName", name).apply()
     }
 
@@ -430,7 +513,46 @@ object Family {
                 prefs(context).edit().putString("familyName", name).apply()
             }
             onChange(name, snapshot.getString("createdBy"))
+            owner = code to snapshot.getString("createdBy")
+            handOnIfOrphaned()
         }
+    }
+
+    // Who a family goes to when its creator does: whoever was seen most recently, which skips phones
+    // that uninstalled without leaving. members is each record's uid and when it last sent a location.
+    fun heir(members: List<Pair<String, Long?>>): String? =
+        members.maxWithOrNull(compareBy({ it.second ?: 0L }, { it.first }))?.first
+
+    // The same for a creator who never left but is gone: cleared as expired, two weeks after
+    // uninstalling. Nobody could rename such a family, remove anyone or change its code. Null while the
+    // creator still has a record.
+    fun heirOfOrphan(createdBy: String?, members: List<Pair<String, Long?>>): String? =
+        if (createdBy == null || members.any { it.first == createdBy }) null else heir(members)
+
+    // What the two listeners last said, each with the family's address: who made it, and who is in it.
+    private var owner: Pair<String, String?>? = null
+    private var present: Pair<String, List<Pair<String, Long?>>>? = null
+    private val triedHandingOn = mutableSetOf<String>()
+
+    // Any member's phone may do it, and the first to notice does. The transaction asks the server again,
+    // since what the listeners said can be old, and the rules check it once more by themselves.
+    private fun handOnIfOrphaned() {
+        val (code, gone) = owner ?: return
+        val (address, members) = present ?: return
+        if (gone == null || address != code || leaving) return
+        val next = heirOfOrphan(gone, members) ?: return
+        val key = "$code/$gone"
+        if (!triedHandingOn.add(key)) return
+        val family = db.collection("families").document(code)
+        db.runTransaction { change ->
+            val orphaned = change.get(family).getString("createdBy") == gone &&
+                !change.get(family.collection("members").document(gone)).exists()
+            if (orphaned) change.update(family, "createdBy", next)
+            orphaned
+        }
+            // Not yet: the expired record is only on its way out. The next list tries again.
+            .addOnSuccessListener { done -> if (done) Log.i("Mogar", "family handed on from an expired creator") else triedHandingOn -= key }
+            .addOnFailureListener { Log.w("Mogar", "could not hand the family on", it) }
     }
 
     // Follows the current code, for the family page and for the day this phone has to write its record
@@ -503,14 +625,19 @@ object Family {
             val family = db.collection("families").document(code)
             val isCreator = family.get().await().getString("createdBy") == uid
             val others = if (isCreator) family.collection("members").get().await().documents.filter { it.id != uid } else emptyList()
-            if (isCreator && others.isNotEmpty()) {
-                val next = others.maxBy { it.getTimestamp("updatedAt")?.toDate()?.time ?: 0L }
-                family.update("createdBy", next.id).await()
-            }
+            val next = heir(others.map { it.id to it.getTimestamp("updatedAt")?.toDate()?.time })
             // Read before my record goes, since only a member can.
             val current = if (isCreator && others.isEmpty())
                 runCatching { joinCodeRef(code).get().await().getString("code") }.getOrNull() else null
-            family.collection("members").document(uid).delete().await()
+            // A location already on its way has to land before the record goes, or it makes a new one.
+            db.waitForPendingWrites().await()
+            currentCoroutineContext().ensureActive() // given up on while reading the code above
+            // Handing on and going are one write: failing halfway left them in the family but no longer
+            // its creator.
+            writeNow { change ->
+                if (next != null && change.get(family).getString("createdBy") == uid) change.update(family, "createdBy", next)
+                change.delete(family.collection("members").document(uid))
+            }
             // A refused delete only leaves an empty family behind; the leaving still goes through.
             if (isCreator && others.isEmpty()) runCatching {
                 val batch = db.batch()
@@ -616,7 +743,8 @@ object Family {
     // recordTrail is false when the map screen uploads while ShareService is already recording,
     // so MapLibre's raw LocationManager feed never interleaves with Google Fused GPS fixes.
     fun sendLocation(context: Context, location: Location, recordTrail: Boolean = true) {
-        if (!isSharing(context)) return
+        // While leaving, a location would make the record again right after it was deleted.
+        if (leaving || !isSharing(context)) return
         val code = savedCode(context) ?: return
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
         if (recordTrail) TrailStore.record(context, location)
@@ -688,6 +816,9 @@ object Family {
                     val myUid = FirebaseAuth.getInstance().currentUser?.uid
                     if (members.none { it.uid == myUid }) checkStillIn(context)
                     JoinNotices.onMembers(context, members, myUid)
+                    keepName(context, members, myUid)
+                    present = code to members.map { it.uid to it.updatedAtMillis }
+                    handOnIfOrphaned()
                 }
                 onChange(members)
             }
@@ -793,8 +924,15 @@ object Family {
             }
             save(context, "", familyCode, family.getString("name"), null)
         } else {
-            runCatching { ref.update(claim).await() }.onFailure { error(context.getString(R.string.pair_code_used)) }
-            memberRef.stampSet(mapOf("personId" to personId, "pairedAt" to FieldValue.serverTimestamp())).await()
+            val linked = mapOf("personId" to personId, "pairedAt" to FieldValue.serverTimestamp())
+            try {
+                writeNow { link ->
+                    if (link.get(ref).getString("consumedByUid") != uid) link.update(ref, claim).stampSet(memberRef, linked)
+                }
+            } catch (e: FirebaseFirestoreException) {
+                if (!e.refused) throw e
+                error(context.getString(R.string.pair_code_used))
+            }
         }
         cachePairing(context, personId, child = true)
     }
@@ -804,14 +942,35 @@ object Family {
     // personId sits there unused, harmlessly: childCount is computed live from who currently
     // shares a personId, not from a stored flag, so a solo leftover already renders as a plain
     // row, and generatePairCode reusing that same personId on a future pairing is correct anyway.
+    //
+    // From here on it shows as a person of its own, so it needs a name nobody else has: its own, or its
+    // profile's with a number ("Mamie 2"). They can change it on the family page.
     suspend fun unpair(context: Context) {
         val code = savedCode(context) ?: return
         val uid = myId()
         val membersCol = db.collection("families").document(code).collection("members")
-        if (membersCol.document(uid).get().await().getString("personId") == null) return
-        membersCol.document(uid).stampUpdate(
-            mapOf("personId" to FieldValue.delete(), "pairedAt" to FieldValue.delete())
-        ).await()
+        val docs = membersCol.get(Source.SERVER).await().documents
+        val personId = docs.firstOrNull { it.id == uid }?.getString("personId") ?: return
+        val others = docs.filter { it.id != uid }
+        val name = freeName(
+            ownName(context, others.filter { it.getString("personId") == personId }.map { it.getString("name") }),
+            others.mapNotNull { it.getString("name") },
+            context.getString(R.string.you),
+        )
+        // On the phone first: every location sent carries the name saved here.
+        val before = savedName(context)
+        prefs(context).edit().putString("name", name).apply()
+        try {
+            writeNow {
+                it.stampUpdate(
+                    membersCol.document(uid),
+                    mapOf("name" to name, "personId" to FieldValue.delete(), "pairedAt" to FieldValue.delete()),
+                )
+            }
+        } catch (e: Exception) {
+            prefs(context).edit().putString("name", before).apply()
+            throw e
+        }
         cachePairing(context, null, child = false)
     }
 }

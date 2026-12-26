@@ -27,16 +27,21 @@ fun activeSharers(
     now: Long = System.currentTimeMillis(),
 ): List<ActiveSharer> {
     val others = if (myUid == null) allMembers else allMembers.filter { it.uid != myUid }
-    return profileMembers(others, myPersonId)
+    return profileMembers(others, myPersonId, now)
         .filter { it.dotState(now) == "active" }
         .sortedBy { it.name.lowercase(Locale.ROOT) }
         .map { ActiveSharer(it.uid, it.name, it.sharingLabel?.trim()?.ifBlank { null }) }
 }
 
 // Other family profiles whose sharing switch is currently on (active, waiting, or quiet).
-fun switchOnProfileUids(allMembers: List<Member>, myUid: String?, myPersonId: String?): Set<String> {
+fun switchOnProfileUids(
+    allMembers: List<Member>,
+    myUid: String?,
+    myPersonId: String?,
+    now: Long = System.currentTimeMillis(),
+): Set<String> {
     val others = if (myUid == null) allMembers else allMembers.filter { it.uid != myUid }
-    return profileMembers(others, myPersonId)
+    return profileMembers(others, myPersonId, now)
         .filter { it.sharing }
         .map { it.uid }
         .toSet()
@@ -247,7 +252,7 @@ object FamilySharingNotifier {
         val myPersonId = allMembers.firstOrNull { it.uid == myUid }?.personId
         val now = System.currentTimeMillis()
         val sharers = activeSharers(allMembers, myUid, myPersonId, now)
-        val switchOnUids = switchOnProfileUids(allMembers, myUid, myPersonId)
+        val switchOnUids = switchOnProfileUids(allMembers, myUid, myPersonId, now)
         latestSharers = sharers
 
         val ping = tracker.update(switchOnUids, sharers.map { it.uid }.toSet())

@@ -260,6 +260,14 @@ object SharingReminders {
         if (due == null) alarms.cancel(pending) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due.atMs, pending)
     }
 
+    // Whether sharing is already the way a reminder asks for. The switch alone doesn't answer "on": a
+    // phone can kill the sharer and leave the switch where it was, and that is when "turn on" is needed.
+    fun alreadyAs(on: Boolean, switchedOn: Boolean, running: Boolean): Boolean =
+        if (on) switchedOn && running else !switchedOn
+
+    fun alreadyAs(on: Boolean, context: Context): Boolean =
+        alreadyAs(on, Family.isSharing(context), ShareService.isRunning)
+
     // His tap on a reminder, carried out with no screen (M, 2026-11-30). True when it was handled
     // here, false when Mogar has to open for it. Turning on needs a screen unless every step the
     // pill would take is already done: the phone can report a position (otherwise Google's "Turn
@@ -271,7 +279,7 @@ object SharingReminders {
     fun tapInPlace(context: Context, action: ReminderAction, label: String? = null): Boolean {
         if (Family.savedCode(context) == null) return true // nothing to act on, as ReminderTap.take
         val on = action == ReminderAction.ON
-        if (Family.isSharing(context) == on) { // flipped by hand since the reminder was posted
+        if (alreadyAs(on, context)) { // flipped by hand since the reminder was posted
             confirm(context, if (on) R.string.reminder_already_on else R.string.reminder_already_off)
             return true
         }
@@ -325,7 +333,7 @@ object SharingReminders {
         manager.cancel(if (on) ID_OFF else ID_ON)
         manager.cancel(ID_DONE) // last time's "sharing is off" must not sit beside a new question
         val mine = if (on) ID_ON else ID_OFF
-        if (Family.savedCode(context) == null || Family.isSharing(context) == on) {
+        if (Family.savedCode(context) == null || alreadyAs(on, context)) {
             manager.cancel(mine)
             return
         }

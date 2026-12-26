@@ -88,9 +88,12 @@ class ShareService : Service() {
             ServiceCompat.startForeground(
                 this, FamilySharingNotifier.NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             )
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
+            if (e !is SecurityException && e !is IllegalStateException) throw e
             // Android let the sharer start from the background (after a restart) but won't give it
             // location there: on Android 14+ that needs the battery exemption from 'Keep Mogar running'.
+            // Or it won't let it run at all: restarting a sharer it had killed, on Android 12+, is a start
+            // from the background, and that refusal is an IllegalStateException.
             // Don't crash; ask them to open Mogar, which starts it from the foreground.
             // A reminder tap had already switched sharing on: switch it back off, so the family never
             // sees a green dot that is not sending (M, 2026-12-02).

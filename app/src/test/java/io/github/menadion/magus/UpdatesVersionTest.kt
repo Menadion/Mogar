@@ -1,5 +1,6 @@
 package io.github.menadion.magus
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,4 +38,18 @@ class UpdatesVersionTest {
     @Test fun anUnreadableInstalledVersionIsOfferedAnything() {
         assertTrue(Updates.isNewer("0.1", "?"))
     }
+
+    // verdict: what a finished download is worth, from the version read out of the file.
+
+    @Test fun theVersionPromisedAndNewerIsGood() =
+        assertEquals(Updates.Download.IDLE, Updates.verdict("0.22.0", "0.22.0", "0.21.0"))
+
+    @Test fun aReleaseHoldingAnotherVersionIsBroken() {
+        assertEquals(Updates.Download.BROKEN, Updates.verdict("0.21.0", "0.22.0", "0.21.0"))
+        assertEquals(Updates.Download.BROKEN, Updates.verdict("0.21.0", "0.21.0", "0.21.0"))
+    }
+
+    // A damaged copy is not the release's fault: called broken, that update was never offered again.
+    @Test fun anUnreadableFileOnlyFailed() =
+        assertEquals(Updates.Download.FAILED, Updates.verdict(null, "0.22.0", "0.21.0"))
 }

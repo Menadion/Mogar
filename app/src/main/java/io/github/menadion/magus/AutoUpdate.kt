@@ -40,6 +40,9 @@ object AutoUpdate {
     private const val WORK = "mogar-update-check"
     private const val CHANNEL_ID = "update-ready"
     private const val NOTIFICATION_ID = 4
+    // Its own number: Android keeps one tap action per number for the same screen, and the sharing bar
+    // has 1, so whichever was posted last used to set what both of them did.
+    private const val OPEN_REQUEST = NOTIFICATION_ID
 
     // MainActivity reads this off the notification's intent and takes them to the installer.
     const val INSTALL_UPDATE = "installUpdate"
@@ -106,7 +109,7 @@ object AutoUpdate {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setContentIntent(
                     PendingIntent.getActivity(
-                        context, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        context, OPEN_REQUEST, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     ),
                 )
                 .setAutoCancel(true)
@@ -147,6 +150,9 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // A release that already proved it holds the wrong build: no notification, no download.
         // Reported on the Settings row instead, where there is room to say it.
         if (release.version == Updates.broken) return Result.success()
+
+        // They tapped Download a moment ago: that one is on its way and says so itself.
+        if (Updates.download == Updates.Download.DOWNLOADING) return Result.success()
 
         if (Updates.isReady(context, release)) {
             AutoUpdate.notifyReady(context, release)

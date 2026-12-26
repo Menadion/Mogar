@@ -1,5 +1,6 @@
 package io.github.menadion.magus
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -204,5 +205,18 @@ class SharingRemindersTest {
         val longer = "Pre-existing very long reminder label"
         assertEquals(longer.dropLast(1), SharingReminders.capLabel(longer, longer.dropLast(1)))
         assertEquals(longer, SharingReminders.capLabel(longer, longer + "x"))
+    }
+
+    // Whether a reminder has anything to ask (alreadyAs).
+
+    @Test fun aTurnOnReminderIsNeededWhenTheSharerHasDied() {
+        assertFalse(SharingReminders.alreadyAs(on = true, switchedOn = true, running = false))
+        assertTrue(SharingReminders.alreadyAs(on = true, switchedOn = true, running = true))
+        assertFalse(SharingReminders.alreadyAs(on = true, switchedOn = false, running = false))
+    }
+
+    @Test fun aTurnOffReminderGoesByTheSwitchAlone() {
+        assertTrue(SharingReminders.alreadyAs(on = false, switchedOn = false, running = false))
+        assertFalse(SharingReminders.alreadyAs(on = false, switchedOn = true, running = false))
     }
 }

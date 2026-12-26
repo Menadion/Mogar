@@ -13,9 +13,19 @@ import android.net.Uri
 // not a login. Spec: M's calls 2026-09-26 (phone numbers only, the load request dropped).
 object Phone {
     const val PREFIX = "+63"
+    private const val DIGITS = 10
 
     // What the person types, cleaned on every keystroke: digits only, a leading 0 dropped, ten at most.
-    fun clean(typed: String): String = typed.filter { it.isDigit() }.trimStart('0').take(10)
+    // A pasted number brings its own country code ("+63 917..."), dropped too, but only when more than
+    // ten digits came in: short of that the 63 may be the number itself.
+    fun clean(typed: String): String {
+        val digits = typed.filter { it.isDigit() }.trimStart('0')
+        val local = if (digits.length > DIGITS && digits.startsWith("63")) digits.drop(2).trimStart('0') else digits
+        return local.take(DIGITS)
+    }
+
+    // Ready to save: the whole number, or nothing at all.
+    fun complete(digits: String): Boolean = digits.isEmpty() || digits.length == DIGITS
 
     // The ten digits of a stored number, or "" for none.
     fun digits(stored: String?): String = stored?.removePrefix(PREFIX) ?: ""

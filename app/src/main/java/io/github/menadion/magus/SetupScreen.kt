@@ -56,7 +56,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.google.firebase.FirebaseException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 private enum class SetupMode { START, JOIN, PAIR }
 
@@ -103,8 +105,10 @@ fun SetupScreen(onDone: () -> Unit) {
         problem = null
         scope.launch {
             try {
-                action()
+                withTimeout(Family.ANSWER_WITHIN_MS) { action() }
                 onDone()
+            } catch (e: TimeoutCancellationException) {
+                problem = context.getString(R.string.something_wrong_connection)
             } catch (e: Exception) {
                 // Firebase's own words are for programmers ("client is offline", "PERMISSION_DENIED").
                 problem = if (e is FirebaseException) context.getString(R.string.something_wrong_connection)
@@ -160,7 +164,7 @@ fun SetupScreen(onDone: () -> Unit) {
                 onValueChange = { phone = Phone.clean(it) },
                 label = { Text(stringResource(R.string.phone_number)) },
                 prefix = { Text(Phone.PREFIX + " ") },
-                supportingText = { Text(stringResource(R.string.phone_optional)) },
+                supportingText = { Text(stringResource(if (Phone.complete(phone)) R.string.phone_optional else R.string.phone_ten_digits)) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -191,7 +195,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     problemLine()
                     Button(
                         onClick = { attempt { Family.create(context, name.trim(), familyName.trim(), Phone.store(phone)) } },
-                        enabled = !busy && name.isNotBlank() && familyName.isNotBlank(),
+                        enabled = !busy && name.isNotBlank() && familyName.isNotBlank() && Phone.complete(phone),
                         shape = CircleShape,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) { Text(stringResource(R.string.create_family), style = MaterialTheme.typography.titleSmall) }
@@ -216,7 +220,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     problemLine()
                     Button(
                         onClick = { attempt { Family.join(context, name.trim(), code, Phone.store(phone)) } },
-                        enabled = !busy && name.isNotBlank() && code.length == 6,
+                        enabled = !busy && name.isNotBlank() && code.length == 6 && Phone.complete(phone),
                         shape = CircleShape,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) { Text(stringResource(R.string.join_family_button), style = MaterialTheme.typography.titleSmall) }

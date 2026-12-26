@@ -69,7 +69,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.google.firebase.FirebaseException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 // The family page, opened by tapping the family name on the map. Laid out like Messenger's group
 // page, which the family already knows: the name and code, the members, you, and Leave at the bottom.
@@ -106,6 +108,8 @@ fun FamilyPage(
     // A rotation that cut off a code still being made leaves the dialog open with no code: step back.
     LaunchedEffect(Unit) { if (pairStep == PairStep.SHOW && pairCode == null) pairStep = PairStep.CHOOSE }
     val me = people.firstOrNull { it.isYou }
+    // Unpairing, from the list below, gives this phone a name of its own.
+    LaunchedEffect(me?.member?.name) { myName = Family.savedName(context) ?: "" }
     val myPhoto = me?.member?.photo
 
     fun attempt(action: suspend () -> Unit) {
@@ -113,7 +117,9 @@ fun FamilyPage(
         problem = null
         scope.launch {
             try {
-                action()
+                withTimeout(Family.ANSWER_WITHIN_MS) { action() }
+            } catch (e: TimeoutCancellationException) {
+                problem = context.getString(R.string.something_wrong_connection)
             } catch (e: Exception) {
                 // Firebase's own words are for programmers ("Failed to get document from server").
                 problem = e.message?.takeIf { e !is FirebaseException } ?: context.getString(R.string.something_wrong_connection)
@@ -328,18 +334,21 @@ fun FamilyPage(
 
     if (confirmLeave) {
         AlertDialog(
-            onDismissRequest = { if (!busy) confirmLeave = false },
+            onDismissRequest = { if (!busy) { confirmLeave = false; problem = null } },
             containerColor = colors.surfaceContainerHigh,
             shape = MaterialTheme.shapes.extraLarge,
             icon = { Icon(Icons.Default.ExitToApp, contentDescription = null, tint = colors.error) },
             title = { Text(stringResource(R.string.leave_family_q, Family.familyLabel(context)), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center) },
             text = {
-                Text(
-                    if (people.none { !it.isYou }) stringResource(R.string.leave_family_last_text, Family.familyLabel(context))
-                    else stringResource(R.string.leave_family_text, code),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.onSurfaceVariant,
-                )
+                Column {
+                    Text(
+                        if (people.none { !it.isYou }) stringResource(R.string.leave_family_last_text, Family.familyLabel(context))
+                        else stringResource(R.string.leave_family_text, code),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                    problem?.let { Text(it, color = colors.error, modifier = Modifier.padding(top = 8.dp)) }
+                }
             },
             confirmButton = {
                 TextButton(
@@ -347,14 +356,20 @@ fun FamilyPage(
                     onClick = {
                         attempt {
                             ShareService.stop(context)
-                            Family.leave(context)
+                            try {
+                                Family.leave(context)
+                            } catch (e: Exception) {
+                                // Still in the family, so still sharing, if they were.
+                                ShareService.start(context)
+                                throw e
+                            }
                             confirmLeave = false
                             onLeft()
                         }
                     },
                 ) { Text(stringResource(if (busy) R.string.leaving else R.string.leave), color = colors.error) }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmLeave = false }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { confirmLeave = false; problem = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 
@@ -553,6 +568,7 @@ private fun CopyCode(code: String, hint: String) {
 @Composable
 private fun NumberDialog(initial: String?, busy: Boolean, problem: String?, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
     var digits by remember { mutableStateOf(Phone.digits(initial)) }
+    val canSave = !busy && digits != Phone.digits(initial) && Phone.complete(digits)
     val focusRequester = remember { FocusRequester() }
     val colors = MaterialTheme.colorScheme
     AlertDialog(
@@ -567,10 +583,10 @@ private fun NumberDialog(initial: String?, busy: Boolean, problem: String?, onDi
                     onValueChange = { digits = Phone.clean(it) },
                     label = { Text(stringResource(R.string.phone_number)) },
                     prefix = { Text(Phone.PREFIX + " ") },
-                    supportingText = { Text(stringResource(R.string.phone_optional)) },
+                    supportingText = { Text(stringResource(if (Phone.complete(digits)) R.string.phone_optional else R.string.phone_ten_digits)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (!busy && digits != Phone.digits(initial)) onSave(Phone.store(digits)) }),
+                    keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(Phone.store(digits)) }),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
@@ -578,7 +594,7 @@ private fun NumberDialog(initial: String?, busy: Boolean, problem: String?, onDi
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && digits != Phone.digits(initial), onClick = { onSave(Phone.store(digits)) }) {
+            TextButton(enabled = canSave, onClick = { onSave(Phone.store(digits)) }) {
                 Text(stringResource(if (busy) R.string.saving else R.string.save))
             }
         },

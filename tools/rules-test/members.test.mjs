@@ -12,7 +12,7 @@ import {
   initializeTestEnvironment, assertSucceeds, assertFails,
 } from "@firebase/rules-unit-testing";
 import {
-  doc, setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp,
+  doc, getDoc, setDoc, updateDoc, deleteDoc, runTransaction, serverTimestamp, Timestamp,
 } from "firebase/firestore";
 
 const FAMILY = "ABCDEF";
@@ -122,4 +122,58 @@ test("an older app's write to a record that has a seenAt, leaving it alone, pass
 test("an older app's first write (join), with no seenAt, passes", async () => {
   await assertSucceeds(setDoc(doc(as("newcomer"), `families/${FAMILY}/members/newcomer`),
     { name: "New", sharing: true }));
+});
+
+// Handing the family on. "founder" made this one and has no record: cleared, 14 days after uninstalling
+
+const family = (db) => doc(db, `families/${FAMILY}`);
+const seedFounder = () => env.withSecurityRulesDisabled((ctx) =>
+  setDoc(doc(ctx.firestore(), `families/${FAMILY}/members/founder`), { name: "Founder", seenAt: daysAgo(13) }));
+
+test("once the creator's record is gone, a member may take the family over", async () => {
+  await assertSucceeds(updateDoc(family(as("me")), { createdBy: "me" }));
+});
+
+test("or hand it to another member", async () => {
+  await assertSucceeds(updateDoc(family(as("me")), { createdBy: "old" }));
+});
+
+test("exactly as the app does it: look again, then hand it on", async () => {
+  const db = as("me");
+  await assertSucceeds(runTransaction(db, async (change) => {
+    const now = await change.get(family(db));
+    const founder = await change.get(doc(db, `families/${FAMILY}/members/founder`));
+    if (now.data().createdBy === "founder" && !founder.exists()) change.update(family(db), { createdBy: "me" });
+  }));
+  await assertSucceeds(updateDoc(family(db), { name: "Renamed by its new creator" }));
+});
+
+test("not while the creator still has a record, however old", async () => {
+  await seedFounder();
+  await assertFails(updateDoc(family(as("me")), { createdBy: "me" }));
+});
+
+test("not to someone who isn't in the family", async () => {
+  await assertFails(updateDoc(family(as("me")), { createdBy: "stranger" }));
+});
+
+test("not by someone who isn't in the family", async () => {
+  await assertFails(updateDoc(family(as("stranger")), { createdBy: "me" }));
+  await assertFails(updateDoc(family(as("stranger")), { createdBy: "stranger" }));
+});
+
+test("and nothing else about the family with it", async () => {
+  await assertFails(updateDoc(family(as("me")), { createdBy: "me", name: "Mine now" }));
+  await assertFails(updateDoc(family(as("me")), { name: "Mine now" }));
+});
+
+test("a creator leaving hands the family on and goes in one write", async () => {
+  await seedFounder();
+  const db = as("founder");
+  await assertSucceeds(runTransaction(db, async (change) => {
+    await change.get(family(db));
+    change.update(family(db), { createdBy: "me" });
+    change.delete(doc(db, `families/${FAMILY}/members/founder`));
+  }));
+  await assertSucceeds(getDoc(doc(as("me"), `families/${FAMILY}/members/me`)));
 });

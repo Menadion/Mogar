@@ -103,10 +103,12 @@ fun groupPeople(people: List<Person>): List<PersonGroup> {
 // One entry per profile for the map: the anchor's identity (uid, name, photo, number) carrying the
 // position, trail, battery and sharing state of whichever of that profile's phones the dot follows. M's rule
 // (2026-10-26): a phone with location on beats one with it off, then higher battery wins among those
-// that are on. With none on, the one seen most recently stands in and the entry reads paused. An
+// that are on. Only phones still reporting take part in the battery rule: one gone quiet has a full
+// battery and an old position, and hid the phone that was out with them (fixed 2026-12-26). With none
+// reporting, the one seen most recently stands in, a quiet one ahead of a paused one. An
 // unpaired member passes through untouched. Phones sharing myPersonId are me on my other phone: my own
 // dot already stands for me, so they are left out rather than drawn as someone else.
-fun profileMembers(members: List<Member>, myPersonId: String?): List<Member> {
+fun profileMembers(members: List<Member>, myPersonId: String?, now: Long): List<Member> {
     val others = if (myPersonId == null) members else members.filter { it.personId != myPersonId }
     val seen = mutableSetOf<String>()
     return others.mapNotNull { member ->
@@ -115,7 +117,8 @@ fun profileMembers(members: List<Member>, myPersonId: String?): List<Member> {
         val phones = others.filter { it.personId == pid }.sortedBy { it.pairedAtMillis ?: -1L }
         val anchor = phones.first()
         val placed = phones.filter { it.lat != null && it.lng != null }
-        val stand = placed.filter { it.sharing }.maxByOrNull { it.battery ?: -1 }
+        val stand = placed.filter { it.dotState(now) == "active" }.maxByOrNull { it.battery ?: -1 }
+            ?: placed.filter { it.sharing }.maxByOrNull { it.updatedAtMillis ?: -1L }
             ?: placed.maxByOrNull { it.updatedAtMillis ?: -1L }
             ?: return@mapNotNull anchor
         anchor.copy(

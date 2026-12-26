@@ -213,21 +213,32 @@ object Updates {
     private fun versionInside(context: Context, file: File): String? =
         context.packageManager.getPackageArchiveInfo(file.path, 0)?.versionName
 
-    // Throws a download away unless it really is newer than what is installed, and remembers the
-    // version that lied so the daily check stops fetching it. Called once, when the file lands,
+    // What a finished download is worth, from the version read out of it. Two things have to hold: the
+    // file is the version its release promised, and that version is really ahead of this phone. Checking
+    // only the second lets a release tagged 0.11 that holds a 0.10 build through, which installs 0.10
+    // and is then offered 0.11 again the next day. A file that can't be read at all says nothing about
+    // the release, only that this copy came down damaged: that one is a failure, worth another try.
+    fun verdict(inside: String?, promised: String, installed: String): Download = when {
+        inside == null -> Download.FAILED
+        inside == promised && isNewer(inside, installed) -> Download.IDLE
+        else -> Download.BROKEN
+    }
+
+    // Throws a download away unless it is good (IDLE, see verdict), and remembers a version that lied
+    // so the daily check stops fetching it. Called once, when the file lands,
     // never from isReady: reading a 25 MB archive on every redraw would stutter the screen.
-    private suspend fun trustworthy(context: Context, release: Release): Boolean {
+    private suspend fun judge(context: Context, release: Release): Download {
         val file = apkFile(context, release.version)
         val inside = versionInside(context, file)
-        // Two things have to hold: the file is the version its release promised, and that version is
-        // really ahead of this phone. Checking only the second lets a release tagged 0.11 that holds
-        // a 0.10 build through, which installs 0.10 and is then offered 0.11 again the next day.
-        if (inside == release.version && isNewer(inside, Diagnostics.appVersion(context))) return true
+        val verdict = verdict(inside, release.version, Diagnostics.appVersion(context))
+        if (verdict == Download.IDLE) return verdict
         Log.w("Mogar", "release ${release.version} holds ${inside ?: "an unreadable APK"}")
         file.delete()
-        prefs(context).edit().putString("updateBroken", release.version).apply()
-        withContext(Dispatchers.Main) { broken = release.version }
-        return false
+        if (verdict == Download.BROKEN) {
+            prefs(context).edit().putString("updateBroken", release.version).apply()
+            withContext(Dispatchers.Main) { broken = release.version }
+        }
+        return verdict
     }
 
     fun startDownload(context: Context, release: Release) {
@@ -243,14 +254,8 @@ object Updates {
         scope.launch {
             val result = runCatching { fetchApk(app, release) }
             app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-            val trusted = result.isSuccess && trustworthy(app, release)
-            withContext(Dispatchers.Main) {
-                download = when {
-                    result.isFailure -> Download.FAILED
-                    !trusted -> Download.BROKEN
-                    else -> Download.IDLE
-                }
-            }
+            val verdict = if (result.isSuccess) judge(app, release) else Download.FAILED
+            withContext(Dispatchers.Main) { download = verdict }
         }
     }
 
@@ -260,21 +265,20 @@ object Updates {
     suspend fun downloadAndWait(context: Context, release: Release): Boolean {
         if (!release.url.endsWith(".apk")) return false
         val app = context.applicationContext
-        withContext(Dispatchers.Main) {
+        // Looked at and set in one go on the main thread, where startDownload does the same: two at once
+        // would write over each other in the one .part file.
+        val mine = withContext(Dispatchers.Main) {
+            if (download == Download.DOWNLOADING) return@withContext false
             download = Download.DOWNLOADING
             percent = 0
+            true
         }
+        if (!mine) return false
         val result = runCatching { fetchApk(app, release) }
         app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-        val trusted = result.isSuccess && trustworthy(app, release)
-        withContext(Dispatchers.Main) {
-            download = when {
-                result.isFailure -> Download.FAILED
-                !trusted -> Download.BROKEN
-                else -> Download.IDLE
-            }
-        }
-        return trusted
+        val verdict = if (result.isSuccess) judge(app, release) else Download.FAILED
+        withContext(Dispatchers.Main) { download = verdict }
+        return verdict == Download.IDLE
     }
 
     // Writes to a .part file and renames it when complete, so a broken-off download never looks ready.

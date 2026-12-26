@@ -44,17 +44,18 @@ class ExpiryTest {
 
 // Every write to this phone's own member record has to carry seenAt, or it stops counting as a
 // check-in and a live phone could be cleared as expired. Family.kt routes them through stampSet and
-// stampUpdate; this pins that no plain set or update has crept back in for a member record. The
+// stampUpdate, in a transaction or not; this pins that no plain set or update has crept back in for a member record. The
 // plain writes allowed are to the family document, its code and pairing codes, which are not member
 // records, and one transaction whose member record is stamped before it goes in. A new plain write fails
 // here and has to be looked at: stamp it, or add it below.
 class FamilyWritesTest {
     private val allowed = listOf(
-        "family.set(",                               // create: the family document
-        ".document(code).update(\"name\", name)",    // renameFamily: the family document
-        "family.update(\"createdBy\", next.id)",     // leave: handing the family on
+        "change.set(family, mapOf(",                 // create: the family document
+        "it.update(db.collection(\"families\").document(code), \"name\", name)", // renameFamily: the family document
+        "if (orphaned) change.update(family, \"createdBy\", next)", // handOnIfOrphaned: the family document
+        "== uid) change.update(family, \"createdBy\", next)",       // leave: handing the family on
         "ref.set(mapOf(",                            // generatePairCode: a pairs document
-        "ref.update(claim)",                         // redeemPairCode: a pairs document
+        "link.update(ref, claim).stampSet(memberRef, linked)", // redeemPairCode: a pairs document, then a stamped record
         "change.set(joinCodeRef(address)",           // changeCode: the family's current code
         "change.set(lookupRef(code)",                // changeCode: the code's lookup
         "join.update(ref, claim).set(memberRef, joining)", // redeemPairCode: joining is built by stamp()

@@ -540,7 +540,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         val asked = ReminderTap.asked ?: return@LaunchedEffect
         ReminderTap.asked = null
         val on = asked.action == ReminderAction.ON
-        if (Family.isSharing(context) == on) {
+        if (SharingReminders.alreadyAs(on, context)) {
             notice = context.getString(if (on) R.string.reminder_already_on else R.string.reminder_already_off)
         } else {
             setPill(on, if (on) asked.label else null)
@@ -568,7 +568,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         members.sortedBy { it.name.lowercase() }.map { Person(it, isYou = false, color = personColors.getValue(it.uid)) }
 
     // The map and the edge markers draw one dot per profile, not one per phone (see profileMembers).
-    val shown = profileMembers(members, me?.personId)
+    val shown = profileMembers(members, me?.personId, now)
     val shownPeople = shown.map { Person(it, isYou = false, color = personColors.getValue(it.uid)) }
 
     // Where each member's dot sits on screen, and the screen's size, for the edge markers.
@@ -619,7 +619,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     // Refused. Sharing goes off, or stays off with their wish recorded, and the
                     // notice is the only thing that says the phone is the reason.
                     else -> {
-                        Family.pauseForPhone(context, wantedOn = asked)
+                        Family.pauseForPhone(context, wantedOn = asked, label = label)
                         notice = context.getString(R.string.sharing_notice_phone_off)
                     }
                 }
@@ -922,11 +922,12 @@ fun FamilyMap(
     var myLocation by remember { mutableStateOf<Location?>(null) }
 
     // Google's "Turn on device location?" box. Its answer used to be thrown away, which is how the
-    // pill could stay on over a phone that had just refused: RESULT_OK means they turned location
-    // on, anything else means they said no and nothing will be sent.
+    // pill could stay on over a phone that had just refused. RESULT_OK means they turned on what it
+    // asked for. A no is not always a no to location: the box also comes up when only Google's Location
+    // Accuracy is off, and refusing that leaves the phone reporting as before. So the phone is asked.
     val askTurnOn = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
-    ) { result -> onLocationSettled(result.resultCode == Activity.RESULT_OK) }
+    ) { result -> onLocationSettled(result.resultCode == Activity.RESULT_OK || PhoneLocation.canReport(context)) }
 
     val askLocation = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -1138,28 +1139,49 @@ fun FamilyMap(
 
     // The map view needs to hear when the screen starts, pauses and closes.
     DisposableEffect(lifecycle) {
+        var started = false
+        var resumed = false
+        var destroyed = false
+        fun pause() { if (resumed) { resumed = false; mapView.onPause() } }
+        fun stop() { pause(); if (started) { started = false; mapView.onStop() } }
+        fun destroy() { stop(); if (!destroyed) { destroyed = true; mapView.onDestroy() } }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                Lifecycle.Event.ON_START -> { started = true; mapView.onStart() }
+                Lifecycle.Event.ON_RESUME -> { resumed = true; mapView.onResume() }
+                Lifecycle.Event.ON_PAUSE -> pause()
+                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_DESTROY -> destroy()
                 else -> {}
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            // After Leave the app lives on without this screen, so the map is shut by hand, or it stays
+            // in memory beside the next family's. Closing the app has already done it.
+            destroy()
+        }
     }
 
     // Once the map is loaded and location is allowed, put the blue dot on, follow it, and share it.
+    // Only while Mogar is on screen: a location every second drained the battery behind other apps, and
+    // ShareService is what shares from there. Adding the observer runs it for the state we are in now.
     DisposableEffect(map, style, hasLocation) {
         val m = map
         val s = style
-        val stop = if (m != null && s != null && hasLocation) {
+        val listen = if (m != null && s != null && hasLocation) {
             showMyLocation(context, m, s, hidden = { currentMeGrouped }, selected = { currentMeSelected }) { myLocation = it }
         } else null
-        onDispose { stop?.invoke() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) listen?.invoke(true)
+            if (event == Lifecycle.Event.ON_STOP) listen?.invoke(false)
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            listen?.invoke(false)
+        }
     }
 
     // My own dot follows my sharing switch: blue, or grey while paused.
@@ -1433,9 +1455,9 @@ private fun checkLocationIsOn(
 }
 
 // Turns on the blue dot and sends my location at most once a minute while the app is open.
-// Returns a function that stops listening for locations.
+// Returns a function that starts listening for locations (true) or stops (false).
 @SuppressLint("MissingPermission") // only called after the permission check above
-private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hidden: () -> Boolean, selected: () -> Boolean, onLocation: (Location) -> Unit): () -> Unit {
+private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hidden: () -> Boolean, selected: () -> Boolean, onLocation: (Location) -> Unit): (Boolean) -> Unit {
     val component = map.locationComponent
     component.activateLocationComponent(
         LocationComponentActivationOptions.builder(context, style)
@@ -1491,8 +1513,14 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
 
         override fun onFailure(exception: Exception) {}
     }
-    engine.requestLocationUpdates(component.locationEngineRequest, onFix, Looper.getMainLooper())
-    return { engine.removeLocationUpdates(onFix) }
+    var listening = false
+    return { on ->
+        if (on != listening) {
+            listening = on
+            if (on) engine.requestLocationUpdates(component.locationEngineRequest, onFix, Looper.getMainLooper())
+            else engine.removeLocationUpdates(onFix)
+        }
+    }
 }
 
 // The library's own dot stays on, because the map follows it, but it's invisible: it only takes its colour

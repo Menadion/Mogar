@@ -7,7 +7,8 @@ rules_version = '2';
 // new phone in, so nobody already in the family has to move (M's calls, 2026-12-24).
 //
 //   families/{family}                anyone signed in can check one exists (to join) or make a new one;
-//                                    its creator renames it, hands it on, or deletes it as the last to leave
+//                                    its creator renames it, hands it on, or deletes it as the last to leave;
+//                                    once the creator's record is gone, any member can hand it on
 //   families/{family}/members/{uid}  only members of that family can read it; you can only write your own;
 //                                    its creator may remove anyone; another member may delete it 14 days
 //                                    after its last check-in
@@ -83,6 +84,13 @@ service cloud.firestore {
       // when leaving. Nothing else about it changes.
       allow update: if signedIn() && resource.data.createdBy == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'createdBy'])
+        && exists(/databases/$(database)/documents/families/$(family)/members/$(request.resource.data.createdBy));
+      // A creator who uninstalled without leaving hands nothing on, and is cleared after 14 days like
+      // anyone. From then any member may hand the family to one who is still here. Only that: the name
+      // is the next creator's to change.
+      allow update: if signedIn() && isMember(family)
+        && !exists(/databases/$(database)/documents/families/$(family)/members/$(resource.data.createdBy))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['createdBy'])
         && exists(/databases/$(database)/documents/families/$(family)/members/$(request.resource.data.createdBy));
       // The last one to leave is always the creator (it's handed on), and takes the family with them.
       allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;

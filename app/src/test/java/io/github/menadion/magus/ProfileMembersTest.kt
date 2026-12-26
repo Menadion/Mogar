@@ -26,19 +26,19 @@ class ProfileMembersTest {
 
     @Test fun anUnpairedMemberPassesThroughUntouched() {
         val solo = phone("solo", person = null)
-        assertEquals(listOf(solo), profileMembers(listOf(solo), myPersonId = null))
+        assertEquals(listOf(solo), profileMembers(listOf(solo), myPersonId = null, now))
     }
 
     @Test fun myOtherPhoneIsLeftOut() {
         val mine = phone("mine", person = "me", pairedAt = 5)
         val other = phone("other", person = null)
-        assertEquals(listOf(other), profileMembers(listOf(mine, other), myPersonId = "me"))
+        assertEquals(listOf(other), profileMembers(listOf(mine, other), myPersonId = "me", now))
     }
 
     @Test fun twoPhonesBecomeOneEntryNamedForTheAnchor() {
         val anchor = phone("a", person = "p", pairedAt = null)
         val second = phone("bb", person = "p", pairedAt = 10)
-        val result = profileMembers(listOf(second, anchor), myPersonId = null)
+        val result = profileMembers(listOf(second, anchor), myPersonId = null, now)
         assertEquals(1, result.size)
         assertEquals("a", result[0].uid)
         assertEquals("name-a", result[0].name)
@@ -47,7 +47,7 @@ class ProfileMembersTest {
     @Test fun aSharingPhoneBeatsAFullerOneThatIsNot() {
         val anchor = phone("a", person = "p", sharing = false, battery = 90)
         val second = phone("bb", person = "p", pairedAt = 10, sharing = true, battery = 20)
-        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
         assertEquals(second.lat, stood.lat)
         assertEquals(20, stood.battery)
         assertTrue(stood.sharing)
@@ -56,7 +56,7 @@ class ProfileMembersTest {
     @Test fun amongSharersTheHigherBatteryStands() {
         val anchor = phone("a", person = "p", battery = 30)
         val second = phone("bb", person = "p", pairedAt = 10, battery = 70)
-        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
         assertEquals(second.lat, stood.lat)
         assertEquals(70, stood.battery)
     }
@@ -67,17 +67,17 @@ class ProfileMembersTest {
         val outTrail = listOf(TrailPoint(15.0, 121.0, now - 10 * 60_000L), TrailPoint(16.0, 121.0, now - 60_000L))
         val anchor = phone("a", person = "p", battery = 30, trail = homeTrail)
         val second = phone("bb", person = "p", pairedAt = 10, battery = 70, trail = outTrail)
-        assertEquals(outTrail, profileMembers(listOf(anchor, second), myPersonId = null).single().trail)
+        assertEquals(outTrail, profileMembers(listOf(anchor, second), myPersonId = null, now).single().trail)
 
         // A followed phone with no trail yet shows none, not the other phone's.
         val noTrail = phone("bb", person = "p", pairedAt = 10, battery = 70)
-        assertEquals(emptyList<TrailPoint>(), profileMembers(listOf(anchor, noTrail), myPersonId = null).single().trail)
+        assertEquals(emptyList<TrailPoint>(), profileMembers(listOf(anchor, noTrail), myPersonId = null, now).single().trail)
     }
 
     @Test fun withNobodySharingTheMostRecentlySeenStandsAndReadsPaused() {
         val anchor = phone("a", person = "p", sharing = false, seenAgoMin = 30)
         val second = phone("bb", person = "p", pairedAt = 10, sharing = false, seenAgoMin = 5)
-        val stood = profileMembers(listOf(anchor, second), myPersonId = null).single()
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
         assertEquals(second.lat, stood.lat)
         assertEquals(second.updatedAtMillis, stood.updatedAtMillis)
         assertFalse(stood.sharing)
@@ -86,7 +86,7 @@ class ProfileMembersTest {
     @Test fun withNoPhonePlacedTheAnchorStandsAsItIs() {
         val anchor = phone("a", person = "p", placed = false)
         val second = phone("bb", person = "p", pairedAt = 10, placed = false)
-        assertEquals(listOf(anchor), profileMembers(listOf(anchor, second), myPersonId = null))
+        assertEquals(listOf(anchor), profileMembers(listOf(anchor, second), myPersonId = null, now))
     }
 
     @Test fun theEntryKeepsThePlaceOfItsFirstPhone() {
@@ -94,7 +94,31 @@ class ProfileMembersTest {
         val second = phone("bb", person = "p", pairedAt = 10)
         val after = phone("y", person = null)
         val anchor = phone("a", person = "p")
-        val uids = profileMembers(listOf(before, second, after, anchor), myPersonId = null).map { it.uid }
+        val uids = profileMembers(listOf(before, second, after, anchor), myPersonId = null, now).map { it.uid }
         assertEquals(listOf("x", "a", "y"), uids)
+    }
+
+    // One phone left at home, dead with 95% on its last report; the other out and still reporting.
+    @Test fun aQuietPhoneWithMoreBatteryDoesNotHideTheLiveOne() {
+        val anchor = phone("a", person = "p", battery = 95, seenAgoMin = 6 * 60)
+        val second = phone("bb", person = "p", pairedAt = 10, battery = 20)
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
+        assertEquals(second.lat, stood.lat)
+        assertEquals(20, stood.battery)
+        assertEquals("active", stood.dotState(now))
+    }
+
+    @Test fun withEveryoneQuietTheMostRecentlySeenStands() {
+        val anchor = phone("a", person = "p", battery = 95, seenAgoMin = 6 * 60)
+        val second = phone("bb", person = "p", pairedAt = 10, battery = 20, seenAgoMin = 30)
+        assertEquals(second.lat, profileMembers(listOf(anchor, second), myPersonId = null, now).single().lat)
+    }
+
+    @Test fun aQuietPhoneStillBeatsAPausedOne() {
+        val anchor = phone("a", person = "p", battery = 95, seenAgoMin = 30)
+        val second = phone("bb", person = "p", pairedAt = 10, sharing = false, seenAgoMin = 1)
+        val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
+        assertEquals(anchor.lat, stood.lat)
+        assertTrue(stood.sharing)
     }
 }
