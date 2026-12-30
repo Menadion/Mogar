@@ -1982,7 +1982,7 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
         val now = SystemClock.elapsedRealtime()
         if (enteredRing || lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
             lastSent = now
-            Family.sendLocation(context, location, recordTrail = shouldRecordTrail)
+            Family.sendLocation(context, location, recordTrail = shouldRecordTrail, fromMap = true)
         }
     }
 

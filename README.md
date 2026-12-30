@@ -75,16 +75,18 @@ uses my Firebase project, see [Privacy](#privacy).
 Only what the map needs: a name, a family code, the latest location plus a rolling 8-hour trail
 while sharing is on (older points drop automatically, and a stretch where sharing was off is marked
 as a gap), battery, last seen, an optional picture shrunk to 128 pixels, an optional phone
-number seen only by the family, and any places you pin (name, icon, colour, coordinates, radius
-and arrival switch). Sign-in is anonymous.
+number seen only by the family, any places you pin (name, icon, colour, coordinates, radius
+and arrival switch), and how many location updates the phone sent on each of its last 14 days of
+sharing. Sign-in is anonymous.
 Nothing else, no emails. Data lives in a Firebase project: mine if you use the release APK, yours
 if you build it yourself (see [Privacy](#privacy)).
 
 ## Privacy
 
 The release APK uses a Firebase project I own, so I can technically read every family's data.
-I don't look at locations. I read only the feedback people send from Settings and the
-settings-page reports phones can opt in to. Families can't see each other.
+I don't look at locations. I read only the feedback people send from Settings, the settings-page
+reports phones can opt in to, and how many location updates each family sends a day, to see how
+much of the free Firebase plan Mogar uses. Families can't see each other.
 
 Leaving a family in the app, or being removed from it, deletes your record and any places you
 pinned from it: name, location and trail, picture, phone number. If you would rather not trust

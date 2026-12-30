@@ -58,6 +58,7 @@ data class Member(
 //   families/{address}                 family name, who made it, and when
 //   families/{address}/members/{uid}   name, sharing on/off, latest location, battery, last seen,
 //                                      picture and phone number (both optional)
+//                                      and how many updates it sent per day (see Usage)
 //                                      (overwritten, never a history)
 //   families/{address}/private/joinCode  the current code, once it has been changed
 //   codes/{code}                       the address a changed code leads to
@@ -307,6 +308,7 @@ object Family {
         JoinNotices.forget(context)
         PlaceArrivalNotifier.clear(context)
         TrailStore.clear(context)
+        UsageStore.clear(context)
         sharingState = true
         sharingLoaded = true
     }
@@ -765,7 +767,8 @@ object Family {
     // Overwrites my latest location and piggybacks the rolling 8-hour trail onto the same write.
     // recordTrail is false when the map screen uploads while ShareService is already recording,
     // so MapLibre's raw LocationManager feed never interleaves with Google Fused GPS fixes.
-    fun sendLocation(context: Context, location: Location, recordTrail: Boolean = true) {
+    // fromMap: sent by the open map, not by the background sharer. Only the count tells them apart (see Usage).
+    fun sendLocation(context: Context, location: Location, recordTrail: Boolean = true, fromMap: Boolean = false) {
         // While leaving, a location would make the record again right after it was deleted.
         if (leaving || !isSharing(context)) return
         val code = savedCode(context) ?: return
@@ -784,6 +787,7 @@ object Family {
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "trail" to (Trail.encode(trail) ?: FieldValue.delete()),
                 "trailOffs" to (Trail.encodeOffs(trail) ?: FieldValue.delete()),
+                "usage" to UsageStore.count(context, fromMap),
                 // Only with consent (see Consent). Left out entirely otherwise; the merge below
                 // means leaving it out never overwrites, so a "no" is cleared by clearDiagnostics.
             ) + if (Consent.allowed(context)) mapOf("diag" to Diagnostics.snapshot(context)) else emptyMap(),
