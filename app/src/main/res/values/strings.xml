@@ -126,7 +126,7 @@
     <string name="ok">OK</string>
 
     <!-- What's new: this version's notes only, rewritten each release. See WhatsNew.kt -->
-    <string name="whats_new_version" translatable="false">0.22.0</string>
+    <string name="whats_new_version" translatable="false">0.22.1</string>
     <string name="whats_new">What\'s new</string>
     <string name="whats_new_subtitle">What changed in Mogar %1$s</string>
     <string name="whats_new_title">What\'s new in Mogar %1$s</string>
@@ -134,9 +134,7 @@
     <string name="whats_new_popup_on">On</string>
     <string name="whats_new_popup_off">Off</string>
     <string-array name="whats_new_items">
-        <item>Pin places like Home, School or Work on the map (tap See all, then Add place, or press and hold the map). Choose an icon, colour and reach radius. Everyone in the family sees them, and only the person who made a pin can change or delete it.</item>
-        <item>Turn on Notify on arrival on your pin to get a notification when someone in your family reaches it.</item>
-        <item>People inside a place now fold into its pin with a number badge. Tap the pin to see everyone there.</item>
+        <item>Mogar now counts how many location updates each phone sends a day, and sends that number along with them. Whoever runs Mogar reads it to see how much of the free plan is used. Nothing slows down, and it says nothing about where you are.</item>
     </string-array>
 
     <!-- The short tour: pictures with a pointing box. See Tutorial.kt -->
