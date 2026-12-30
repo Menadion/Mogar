@@ -59,6 +59,9 @@ uses my Firebase project, see [Privacy](#privacy).
   too. The old code stops working, and everyone still in the family stays in.
 - **A dot per person.** Green while sharing, grey when someone switched sharing off, hollow
   when their phone has gone quiet for fifteen minutes. Tap a dot for last seen and battery.
+- **Labelled places.** Pin Home, School or Work on the map with an icon, colour and reach radius,
+  and get a notification when someone in the family arrives. Only the person who made a pin can
+  change or delete it.
 - **Sharing in the background.** Locations go up every five minutes, with a permanent
   notification so sharing is always visible. A phone restart brings it back on its own.
 - **Keep Mogar running.** Xiaomi, Vivo and Samsung close background apps to save battery.
@@ -71,8 +74,9 @@ uses my Firebase project, see [Privacy](#privacy).
 
 Only what the map needs: a name, a family code, the latest location plus a rolling 8-hour trail
 while sharing is on (older points drop automatically, and a stretch where sharing was off is marked
-as a gap), battery, last seen, an optional picture shrunk to 128 pixels, and an optional phone
-number seen only by the family. Sign-in is anonymous.
+as a gap), battery, last seen, an optional picture shrunk to 128 pixels, an optional phone
+number seen only by the family, and any places you pin (name, icon, colour, coordinates, radius
+and arrival switch). Sign-in is anonymous.
 Nothing else, no emails. Data lives in a Firebase project: mine if you use the release APK, yours
 if you build it yourself (see [Privacy](#privacy)).
 
@@ -82,8 +86,9 @@ The release APK uses a Firebase project I own, so I can technically read every f
 I don't look at locations. I read only the feedback people send from Settings and the
 settings-page reports phones can opt in to. Families can't see each other.
 
-Leaving a family in the app, or being removed from it, deletes your record from it: name,
-location and trail, picture, phone number. If you would rather not trust any of this,
+Leaving a family in the app, or being removed from it, deletes your record and any places you
+pinned from it: name, location and trail, picture, phone number. If you would rather not trust
+any of this,
 [build it yourself](#building-it-yourself) and the data is yours alone.
 
 ## Installing
@@ -110,4 +115,4 @@ Mogar's own code is under the [MIT License](LICENSE). What it builds on keeps it
 
 ## Status
 
-Version 0.16.0. Kotlin and Jetpack Compose, Android 8 and up, 64-bit and 32-bit ARM.
+Version 0.22.0. Kotlin and Jetpack Compose, Android 8 and up, 64-bit and 32-bit ARM.
