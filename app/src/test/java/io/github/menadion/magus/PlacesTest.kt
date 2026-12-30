@@ -61,9 +61,9 @@ class PlacesTest {
     }
 
     @Test fun clampRadiusAndFallbacks() {
-        assertEquals(50, Places.clampRadius(10))
-        assertEquals(100, Places.clampRadius(100))
-        assertEquals(500, Places.clampRadius(999))
+        assertEquals(15, Places.clampRadius(5))
+        assertEquals(35, Places.clampRadius(35))
+        assertEquals(300, Places.clampRadius(999))
         assertEquals(PlaceIcon.HOME, PlaceIcon.fromKey("unknown"))
         assertEquals(PlaceSwatch.SLATE, PlaceSwatch.fromHex("invalid"))
         assertEquals(PlaceSwatch.TEAL, PlaceSwatch.fromHex("#0f6e66"))
@@ -137,12 +137,12 @@ class PlacesTest {
         // Enter (90 m <= 100 m): fires once
         assertEquals(1, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(90.0), lng = homeLng)), "me", null, now).size)
 
-        // Drift inside hysteresis buffer (120 m <= 100 + 25 m): still considered inside
-        assertEquals(0, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(120.0), lng = homeLng)), "me", null, now).size)
+        // Drift inside hysteresis buffer (110 m <= 100 + 15 m): still considered inside
+        assertEquals(0, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(110.0), lng = homeLng)), "me", null, now).size)
         assertEquals(0, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(95.0), lng = homeLng)), "me", null, now).size)
 
-        // Exit beyond 125 m: silent (4A)
-        assertEquals(0, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(140.0), lng = homeLng)), "me", null, now).size)
+        // Exit beyond 115 m: silent (4A)
+        assertEquals(0, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(125.0), lng = homeLng)), "me", null, now).size)
 
         // Re-enter: fires again
         assertEquals(1, tracker.update(listOf(myPin), listOf(me, member("kai", "Kai", lat = latOffset(85.0), lng = homeLng)), "me", null, now).size)
@@ -189,15 +189,15 @@ class PlacesTest {
         assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(600.0), homeLng, 20_000L))
         // Enter p1 -> triggers immediate upload
         assertTrue(detector.onLocation(list, placesLoaded = true, latOffset(80.0), homeLng, 30_000L))
-        // Drift to 120 m from p1 (within 25 m buffer) and back to 80 m after cooldown -> still inside, no trigger
-        assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(120.0), homeLng, 65_000L))
+        // Drift to 110 m from p1 (within 15 m buffer) and back to 80 m after cooldown -> still inside, no trigger
+        assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(110.0), homeLng, 65_000L))
         assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(80.0), homeLng, 70_000L))
         // Enter p2 at 400 m (exits p1 too, triggers immediately)
         assertTrue(detector.onLocation(list, placesLoaded = true, latOffset(400.0), homeLng, 75_000L))
         // Re-enter p1 only 10 s later -> blocked by 30 s cooldown
         assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(80.0), homeLng, 85_000L))
-        // Leave p1 beyond 125 m, then re-enter after cooldown -> triggers again
-        assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(140.0), homeLng, 110_000L))
+        // Leave p1 beyond 115 m, then re-enter after cooldown -> triggers again
+        assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(125.0), homeLng, 110_000L))
         assertTrue(detector.onLocation(list, placesLoaded = true, latOffset(80.0), homeLng, 115_000L))
     }
 
@@ -209,7 +209,7 @@ class PlacesTest {
         val spots = listOf(
             Triple("near-home", latOffset(10.0), homeLng),      // 10 m from p1, 50 m from p2 -> p1
             Triple("near-school", latOffset(70.0), homeLng),    // 70 m from p1, 10 m from p2 -> p2
-            Triple("wobble", latOffset(-120.0), homeLng),       // 120 m south of p1 (180 m from p2) -> stays in p1 if insideBefore
+            Triple("wobble", latOffset(-110.0), homeLng),       // 110 m south of p1 (within 15 m buffer) -> stays in p1 if insideBefore
             Triple("far", latOffset(300.0), homeLng),           // outside both
         )
 
@@ -226,11 +226,11 @@ class PlacesTest {
         val ideal100 = Places.idealZoomForRadius(100, homeLat, 360f)
         // Already at ideal zoom for 100 m -> returns null (keeps streets steady)
         assertEquals(null, Places.adjustedZoomForRadius(ideal100, 100, homeLat, 360f))
-        // Very zoomed in (17.5) with 500 m radius -> zooms out
-        val out = Places.adjustedZoomForRadius(17.5, 500, homeLat, 360f)
-        assertTrue("expected zoom out, got $out", out != null && out < 17.5)
-        // City zoom (11.0) with 50 m radius -> zooms in
-        val zoomIn = Places.adjustedZoomForRadius(11.0, 50, homeLat, 360f)
+        // Very zoomed in (18.5) with 300 m radius -> zooms out
+        val out = Places.adjustedZoomForRadius(18.5, 300, homeLat, 360f)
+        assertTrue("expected zoom out, got $out", out != null && out < 18.5)
+        // City zoom (11.0) with 15 m radius -> zooms in
+        val zoomIn = Places.adjustedZoomForRadius(11.0, 15, homeLat, 360f)
         assertTrue("expected zoom in, got $zoomIn", zoomIn != null && zoomIn > 11.0)
     }
 }

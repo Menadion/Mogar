@@ -230,10 +230,10 @@ class RingEntryDetector {
 
 object Places {
     const val NAME_MAX = 20
-    const val RADIUS_MIN = 50
-    const val RADIUS_MAX = 500
-    const val RADIUS_DEFAULT = 100
-    const val EXIT_BUFFER_METERS = 25.0
+    const val RADIUS_MIN = 15
+    const val RADIUS_MAX = 300
+    const val RADIUS_DEFAULT = 35
+    const val EXIT_BUFFER_METERS = 15.0
     const val RING_UPLOAD_COOLDOWN_MS = 30_000L
     private const val EARTH_RADIUS_METERS = 6_371_000.0
     private const val WORLD_DP = 512.0
@@ -272,7 +272,7 @@ object Places {
     fun idealZoomForRadius(radiusMeters: Int, lat: Double, visibleSpanDp: Float): Double {
         val metresPerDp = (radiusMeters * 2.0) / (maxOf(160f, visibleSpanDp) * 0.48)
         val z = ln(EQUATOR_M * cos(lat * PI / 180.0) / WORLD_DP / metresPerDp) / ln(2.0)
-        return z.coerceIn(12.5, 17.5)
+        return z.coerceIn(13.0, 18.5)
     }
 
     // Returns a new zoom only when the ring gets too close to the edges (>78%) or too tiny (<20%),

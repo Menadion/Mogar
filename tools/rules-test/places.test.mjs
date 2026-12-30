@@ -73,14 +73,15 @@ test("family members can read places; outsiders and signed-out callers are refus
 });
 
 test("a member can create a valid place", async () => {
-  await assertSucceeds(setDoc(placeRef(as("mamie1")), validPlace()));
+  await assertSucceeds(setDoc(placeRef(as("mamie1"), "min"), validPlace({ radiusMeters: Math.trunc(15) })));
+  await assertSucceeds(setDoc(placeRef(as("mamie1"), "max"), validPlace({ radiusMeters: Math.trunc(300) })));
 });
 
 test("invalid place creates are refused (name, radius, owner, timestamps)", async () => {
   await assertFails(setDoc(placeRef(as("mamie1"), "p1"), validPlace({ name: "" })));
   await assertFails(setDoc(placeRef(as("mamie1"), "p2"), validPlace({ name: "A".repeat(21) })));
-  await assertFails(setDoc(placeRef(as("mamie1"), "p3"), validPlace({ radiusMeters: Math.trunc(49) })));
-  await assertFails(setDoc(placeRef(as("mamie1"), "p4"), validPlace({ radiusMeters: Math.trunc(501) })));
+  await assertFails(setDoc(placeRef(as("mamie1"), "p3"), validPlace({ radiusMeters: Math.trunc(14) })));
+  await assertFails(setDoc(placeRef(as("mamie1"), "p4"), validPlace({ radiusMeters: Math.trunc(301) })));
   await assertFails(setDoc(placeRef(as("mamie1"), "p5"), validPlace({ createdByUid: "kai" })));
   await assertFails(setDoc(placeRef(as("mamie1"), "p6"), validPlace({
     createdAt: Timestamp.fromMillis(1_700_000_000_000),

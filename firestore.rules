@@ -116,7 +116,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 20
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lng is number && data.lng >= -180 && data.lng <= 180
-        && data.radiusMeters is int && data.radiusMeters >= 50 && data.radiusMeters <= 500
+        && data.radiusMeters is int && data.radiusMeters >= 15 && data.radiusMeters <= 300
         && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 16
         && data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$')
         && data.notify is bool
