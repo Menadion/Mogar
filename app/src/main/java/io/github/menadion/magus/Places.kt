@@ -23,6 +23,8 @@ import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -234,6 +236,55 @@ object Places {
     const val EXIT_BUFFER_METERS = 25.0
     const val RING_UPLOAD_COOLDOWN_MS = 30_000L
     private const val EARTH_RADIUS_METERS = 6_371_000.0
+    private const val WORLD_DP = 512.0
+    private const val EQUATOR_M = 40_075_016.686
+
+    // Assigns each (uid, lat, lng) spot to the nearest place whose radius contains it (with the 25 m
+    // exit buffer for anyone already inside on the previous pass, so GPS wobble never flickers).
+    // Returns placeId -> list of occupant uids. Caller omits selectedUid so a picked person pops out.
+    fun occupants(
+        places: List<FamilyPlace>,
+        peopleSpots: List<Triple<String, Double, Double>>,
+        insideBefore: Map<String, Set<String>> = emptyMap(),
+    ): Map<String, List<String>> {
+        if (places.isEmpty() || peopleSpots.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, MutableList<String>>()
+        for ((uid, lat, lng) in peopleSpots) {
+            var bestPlaceId: String? = null
+            var bestDist = Double.MAX_VALUE
+            for (place in places) {
+                val dist = distanceMeters(place.lat, place.lng, lat, lng)
+                val wasInside = insideBefore[place.id]?.contains(uid) == true
+                val limit = place.radiusMeters + if (wasInside) EXIT_BUFFER_METERS else 0.0
+                if (dist <= limit && dist < bestDist) {
+                    bestDist = dist
+                    bestPlaceId = place.id
+                }
+            }
+            if (bestPlaceId != null) {
+                result.getOrPut(bestPlaceId) { mutableListOf() } += uid
+            }
+        }
+        return result
+    }
+
+    // Zoom where the reach ring diameter occupies ~48% of the visible map gap.
+    fun idealZoomForRadius(radiusMeters: Int, lat: Double, visibleSpanDp: Float): Double {
+        val metresPerDp = (radiusMeters * 2.0) / (maxOf(160f, visibleSpanDp) * 0.48)
+        val z = ln(EQUATOR_M * cos(lat * PI / 180.0) / WORLD_DP / metresPerDp) / ln(2.0)
+        return z.coerceIn(12.5, 17.5)
+    }
+
+    // Returns a new zoom only when the ring gets too close to the edges (>78%) or too tiny (<20%),
+    // so dragging the slider keeps streets steady while resizing and smoothly re-frames at extremes.
+    fun adjustedZoomForRadius(currentZoom: Double, radiusMeters: Int, lat: Double, visibleSpanDp: Float): Double? {
+        val span = maxOf(160f, visibleSpanDp)
+        val metresPerDpNow = EQUATOR_M * cos(lat * PI / 180.0) / WORLD_DP / 2.0.pow(currentZoom)
+        val diameterDp = (radiusMeters * 2.0) / metresPerDpNow
+        return if (diameterDp > span * 0.78 || diameterDp < span * 0.20) {
+            idealZoomForRadius(radiusMeters, lat, span)
+        } else null
+    }
 
     private val db get() = FirebaseFirestore.getInstance()
     private fun placesCol(code: String) = db.collection("families").document(code).collection("places")

@@ -382,6 +382,9 @@
     <string name="place_delete_title">Delete %1$s?</string>
     <string name="place_delete_text">Everyone in your family will stop seeing it on the map.</string>
     <string name="place_discard_text">Your changes to this place will be lost.</string>
+    <string name="place_tap_map_to_move">Tap the map to move the pin</string>
+    <string name="place_here_one">1 here · %1$s</string>
+    <string name="place_here_many">%1$d here · %2$s</string>
     <string name="channel_place_arrivals">Place arrivals</string>
     <string name="place_arrived_title">%1$s reached %2$s</string>
     <string name="place_arrived_body">Tap to see them on the map.</string>

@@ -85,6 +85,7 @@ fun GroupBubble(
     anchor: Offset, // the group's spot, in pixels from the map's top left
     onPick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    aboveSpot: Dp = ABOVE_SPOT,
 ) {
     val density = LocalDensity.current
     val width: Dp = CELL * minOf(people.size, SHOWN) + SIDE * 2
@@ -93,7 +94,7 @@ fun GroupBubble(
         val spotX = with(density) { anchor.x.toDp() }
         val spotY = with(density) { anchor.y.toDp() }
         val left = (spotX - width / 2).coerceIn(EDGE, maxOf(EDGE, maxWidth - width - EDGE))
-        val top = spotY - ABOVE_SPOT - height
+        val top = spotY - aboveSpot - height
         // The tail follows the spot even when the bubble itself is held inside the screen.
         val tailAt = (spotX - left).coerceIn(TAIL * 2, width - TAIL * 2)
         val description = stringResource(R.string.group_of, people.size)

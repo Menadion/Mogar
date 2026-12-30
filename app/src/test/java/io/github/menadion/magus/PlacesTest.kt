@@ -200,4 +200,37 @@ class PlacesTest {
         assertFalse(detector.onLocation(list, placesLoaded = true, latOffset(140.0), homeLng, 110_000L))
         assertTrue(detector.onLocation(list, placesLoaded = true, latOffset(80.0), homeLng, 115_000L))
     }
+
+    @Test fun occupantsFoldsInsideUsesExitBufferAndPicksNearest() {
+        val p1 = place(id = "home", radius = 100, notify = true)
+        // Overlapping place 60 m north of home; notify=false still holds people inside (3A)
+        val p2 = FamilyPlace("school", "School", latOffset(60.0), homeLng, 100, "school", "#2448A8", false, "me")
+
+        val spots = listOf(
+            Triple("near-home", latOffset(10.0), homeLng),      // 10 m from p1, 50 m from p2 -> p1
+            Triple("near-school", latOffset(70.0), homeLng),    // 70 m from p1, 10 m from p2 -> p2
+            Triple("wobble", latOffset(-120.0), homeLng),       // 120 m south of p1 (180 m from p2) -> stays in p1 if insideBefore
+            Triple("far", latOffset(300.0), homeLng),           // outside both
+        )
+
+        val fresh = Places.occupants(listOf(p1, p2), spots)
+        assertEquals(listOf("near-home"), fresh["home"])
+        assertEquals(listOf("near-school"), fresh["school"])
+
+        val sticky = Places.occupants(listOf(p1, p2), spots, insideBefore = mapOf("home" to setOf("wobble")))
+        assertEquals(listOf("near-home", "wobble"), sticky["home"])
+        assertEquals(listOf("near-school"), sticky["school"])
+    }
+
+    @Test fun adjustedZoomForRadiusOnlyMovesWhenOutOfComfortBand() {
+        val ideal100 = Places.idealZoomForRadius(100, homeLat, 360f)
+        // Already at ideal zoom for 100 m -> returns null (keeps streets steady)
+        assertEquals(null, Places.adjustedZoomForRadius(ideal100, 100, homeLat, 360f))
+        // Very zoomed in (17.5) with 500 m radius -> zooms out
+        val out = Places.adjustedZoomForRadius(17.5, 500, homeLat, 360f)
+        assertTrue("expected zoom out, got $out", out != null && out < 17.5)
+        // City zoom (11.0) with 50 m radius -> zooms in
+        val zoomIn = Places.adjustedZoomForRadius(11.0, 50, homeLat, 360f)
+        assertTrue("expected zoom in, got $zoomIn", zoomIn != null && zoomIn > 11.0)
+    }
 }

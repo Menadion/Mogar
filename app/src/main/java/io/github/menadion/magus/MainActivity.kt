@@ -73,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
@@ -93,6 +94,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -353,11 +355,21 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     var membersLoaded by remember(code) { mutableStateOf(false) }
     var places by remember(code) { mutableStateOf(emptyList<FamilyPlace>()) }
     var selectedPlaceId by rememberSaveable(code) { mutableStateOf<String?>(null) }
-    var placingNewSpot by rememberSaveable(code) { mutableStateOf(false) }
     var showPlaceEditor by rememberSaveable(code) { mutableStateOf(false) }
     var editingPlaceId by rememberSaveable(code) { mutableStateOf<String?>(null) }
-    var editorLat by rememberSaveable(code) { mutableStateOf(0.0) }
-    var editorLng by rememberSaveable(code) { mutableStateOf(0.0) }
+    var draftName by rememberSaveable(code) { mutableStateOf("") }
+    var draftIconKey by rememberSaveable(code) { mutableStateOf(PlaceIcon.HOME.key) }
+    var draftColorHex by rememberSaveable(code) { mutableStateOf(PlaceSwatch.SLATE.hex) }
+    var draftNotify by rememberSaveable(code) { mutableStateOf(true) }
+    var draftRadius by rememberSaveable(code) { mutableIntStateOf(Places.RADIUS_DEFAULT) }
+    var draftLat by rememberSaveable(code) { mutableStateOf(0.0) }
+    var draftLng by rememberSaveable(code) { mutableStateOf(0.0) }
+    var editorOpenTick by remember { mutableIntStateOf(0) }
+    var savingPlace by remember { mutableStateOf(false) }
+    var placeSaveError by remember { mutableStateOf<String?>(null) }
+    var confirmDiscardPlace by rememberSaveable { mutableStateOf(false) }
+    var placeOccupantCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    val uiScope = rememberCoroutineScope()
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var selectedUid by remember { mutableStateOf<String?>(null) }
     // Show everyone stays up from the first pick until it's tapped; closing a card leaves the map
@@ -612,13 +624,106 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     val dotPoints = remember { mutableStateOf(emptyList<MapSpot>()) }
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val editingPlace = editingPlaceId?.let { id -> places.firstOrNull { it.id == id } }
+    val draftPlace = if (showPlaceEditor) {
+        FamilyPlace(
+            id = editingPlaceId ?: "__draft__",
+            name = draftName.trim().ifEmpty { context.getString(R.string.place_new_title) },
+            lat = draftLat,
+            lng = draftLng,
+            radiusMeters = draftRadius,
+            iconKey = draftIconKey,
+            colorHex = draftColorHex,
+            notify = draftNotify,
+            createdByUid = editingPlace?.createdByUid ?: (myUid ?: "me"),
+            createdByPersonId = editingPlace?.createdByPersonId ?: me?.personId,
+            createdByName = editingPlace?.createdByName ?: Family.savedName(context),
+        )
+    } else null
+
+    fun openNewPlaceEditor(spot: LatLng) {
+        showList = false
+        selectedUid = null
+        selectedPlaceId = null
+        editingPlaceId = null
+        draftName = ""
+        draftIconKey = PlaceIcon.HOME.key
+        draftColorHex = PlaceSwatch.SLATE.hex
+        draftNotify = true
+        draftRadius = Places.RADIUS_DEFAULT
+        draftLat = spot.latitude
+        draftLng = spot.longitude
+        placeSaveError = null
+        confirmDiscardPlace = false
+        showPlaceEditor = true
+        editorOpenTick++
+    }
+
+    fun openEditPlaceEditor(place: FamilyPlace) {
+        showList = false
+        selectedUid = null
+        selectedPlaceId = place.id
+        editingPlaceId = place.id
+        draftName = place.name
+        draftIconKey = place.icon.key
+        draftColorHex = place.swatch.hex
+        draftNotify = place.notify
+        draftRadius = place.radiusMeters
+        draftLat = place.lat
+        draftLng = place.lng
+        placeSaveError = null
+        confirmDiscardPlace = false
+        showPlaceEditor = true
+        editorOpenTick++
+    }
+
+    fun startAddingPlace() {
+        val fallback = whereAmI(null, me)
+        val spot = if (!zoomedIn && fallback != null) fallback else crosshairTarget()
+        openNewPlaceEditor(spot)
+    }
+
+    fun hasDraftChanges(): Boolean {
+        val base = editingPlace
+        return if (base == null) {
+            draftName.isNotEmpty() ||
+                draftIconKey != PlaceIcon.HOME.key ||
+                !draftColorHex.equals(PlaceSwatch.SLATE.hex, ignoreCase = true) ||
+                !draftNotify ||
+                draftRadius != Places.RADIUS_DEFAULT
+        } else {
+            draftName != base.name ||
+                draftIconKey != base.icon.key ||
+                !draftColorHex.equals(base.swatch.hex, ignoreCase = true) ||
+                draftNotify != base.notify ||
+                draftRadius != base.radiusMeters ||
+                draftLat != base.lat ||
+                draftLng != base.lng
+        }
+    }
+
+    fun requestCloseEditor() {
+        if (savingPlace) return
+        if (hasDraftChanges()) confirmDiscardPlace = true else {
+            showPlaceEditor = false
+            editingPlaceId = null
+            placeSaveError = null
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().onSizeChanged { screenSize = it }) {
         FamilyMap(
             members = shown,
             membersLoaded = membersLoaded,
             places = places,
             selectedPlaceId = selectedPlaceId,
-            placingNewSpot = placingNewSpot,
+            draftPlace = draftPlace,
+            editorOpenTick = editorOpenTick,
+            onMoveDraftPlace = { point ->
+                draftLat = point.latitude
+                draftLng = point.longitude
+            },
+            onPlaceOccupantsChanged = { placeOccupantCounts = it },
             colors = personColors,
             onProjected = { dotPoints.value = it },
             me = me,
@@ -675,13 +780,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 selectedPlaceId = placeId
             },
             onLongPressPlace = { point ->
-                showList = false
-                selectedUid = null
-                selectedPlaceId = null
-                editingPlaceId = null
-                editorLat = point.latitude
-                editorLng = point.longitude
-                showPlaceEditor = true
+                openNewPlaceEditor(point)
             },
             people = people,
             onGroupPick = {
@@ -728,56 +827,23 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             shownPlace = selectedPlace
             zoomedIn = true
         }
-        val panelOpen = !placingNewSpot && (showList || selected != null || selectedPlace != null)
+        val panelOpen = showPlaceEditor || showList || selected != null || selectedPlace != null
         fun closePanel() {
+            if (showPlaceEditor) {
+                requestCloseEditor()
+                return
+            }
             if (selectedUid != null && !showList) cardDismissed++
             showList = false
             selectedUid = null
             selectedPlaceId = null
         }
-        fun startPlacingNewSpot() {
-            showList = false
-            selectedUid = null
-            selectedPlaceId = null
-            placingNewSpot = true
-        }
-        BackHandler(enabled = placingNewSpot) { placingNewSpot = false }
         BackHandler(enabled = panelOpen) { closePanel() }
-
-        if (placingNewSpot) {
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            PlaceCrosshairOverlay(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(
-                        top = with(density) { topHeight.toDp() },
-                        bottom = with(density) { bottomHeight.toDp() },
-                    ),
-            )
-        }
 
         val familyRowScroll = rememberLazyListState() // kept while the box is away, for big families
         Box(modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomHeight = it.height }) {
             AnimatedVisibility(
-                visible = placingNewSpot,
-                enter = slideInVertically(tween(220)) { it },
-                exit = slideOutVertically(tween(220)) { it },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                PlaceSpotBar(
-                    onCancel = { placingNewSpot = false },
-                    onConfirm = {
-                        val spot = crosshairTarget()
-                        placingNewSpot = false
-                        editingPlaceId = null
-                        editorLat = spot.latitude
-                        editorLng = spot.longitude
-                        showPlaceEditor = true
-                    },
-                )
-            }
-            AnimatedVisibility(
-                visible = !placingNewSpot && !panelOpen,
+                visible = !panelOpen,
                 enter = slideInVertically(tween(300)) { it },
                 exit = slideOutVertically(tween(300)) { it },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -796,7 +862,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                         selectedPlaceId = null
                         showList = true
                     },
-                    onAddPlace = ::startPlacingNewSpot,
+                    onAddPlace = ::startAddingPlace,
                 )
             }
             AnimatedVisibility(
@@ -806,6 +872,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 val panelMode = when {
+                    showPlaceEditor -> "editPlace"
                     showList -> "list"
                     selectedPlace != null -> "place"
                     else -> "person"
@@ -813,6 +880,50 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 BottomPanel(onClose = { closePanel() }) {
                     Crossfade(targetState = panelMode, label = "panel", modifier = Modifier.fillMaxWidth()) { mode ->
                         when (mode) {
+                            "editPlace" -> PlaceEditorSheet(
+                                isEditing = editingPlaceId != null,
+                                name = draftName,
+                                onNameChange = { draftName = it; placeSaveError = null },
+                                iconKey = draftIconKey,
+                                onIconChange = { draftIconKey = it },
+                                colorHex = draftColorHex,
+                                onColorChange = { draftColorHex = it },
+                                notify = draftNotify,
+                                onNotifyChange = { draftNotify = it },
+                                radius = draftRadius,
+                                onRadiusChange = { draftRadius = it },
+                                saving = savingPlace,
+                                errorText = placeSaveError,
+                                onCancel = ::requestCloseEditor,
+                                onSave = {
+                                    savingPlace = true
+                                    placeSaveError = null
+                                    uiScope.launch {
+                                        runCatching {
+                                            Places.save(
+                                                context = context,
+                                                id = editingPlaceId,
+                                                name = draftName,
+                                                lat = draftLat,
+                                                lng = draftLng,
+                                                radiusMeters = draftRadius,
+                                                iconKey = draftIconKey,
+                                                colorHex = draftColorHex,
+                                                notify = draftNotify,
+                                            )
+                                        }.onSuccess { savedId ->
+                                            savingPlace = false
+                                            showPlaceEditor = false
+                                            editingPlaceId = null
+                                            selectedUid = null
+                                            selectedPlaceId = savedId
+                                        }.onFailure {
+                                            savingPlace = false
+                                            placeSaveError = context.getString(R.string.something_wrong_connection)
+                                        }
+                                    }
+                                },
+                            )
                             "list" -> Box(modifier = Modifier.height(listPanelHeight())) {
                                 FamilyList(
                                     people = people,
@@ -831,7 +942,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                                         selectedUid = null
                                         selectedPlaceId = placeId
                                     },
-                                    onAddPlace = ::startPlacingNewSpot,
+                                    onAddPlace = ::startAddingPlace,
                                     onClose = { showList = false },
                                 )
                             }
@@ -841,12 +952,8 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                                     place = place,
                                     isMine = isMine,
                                     makerName = place.makerName(allMembers, myUid, me?.personId),
-                                    onEdit = {
-                                        editingPlaceId = place.id
-                                        editorLat = place.lat
-                                        editorLng = place.lng
-                                        showPlaceEditor = true
-                                    },
+                                    occupantCount = placeOccupantCounts[place.id] ?: 0,
+                                    onEdit = { openEditPlaceEditor(place) },
                                     onDeleted = { selectedPlaceId = null },
                                     onClose = { closePanel() },
                                 )
@@ -877,7 +984,10 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     onFamily = { showFamilyPage = true },
                 )
             }
-            AnimatedVisibility(visible = zoomedIn && !placingNewSpot) {
+            AnimatedVisibility(visible = showPlaceEditor) {
+                PlaceMoveHintPill(modifier = Modifier.padding(top = 10.dp))
+            }
+            AnimatedVisibility(visible = zoomedIn && !showPlaceEditor) {
                 ShowEveryoneButton(
                     onClick = {
                         selectedUid = null
@@ -955,21 +1065,25 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             )
         }
 
-        if (showPlaceEditor) {
-            val editing = editingPlaceId?.let { id -> places.firstOrNull { it.id == id } }
-            PlaceEditorDialog(
-                existing = editing,
-                initialLat = editorLat,
-                initialLng = editorLng,
-                onSaved = { savedId ->
-                    showPlaceEditor = false
-                    editingPlaceId = null
-                    selectedUid = null
-                    selectedPlaceId = savedId
+        if (confirmDiscardPlace) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscardPlace = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.extraLarge,
+                title = { Text(stringResource(R.string.group_radius_discard_title)) },
+                text = { Text(stringResource(R.string.place_discard_text)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDiscardPlace = false
+                        showPlaceEditor = false
+                        editingPlaceId = null
+                        placeSaveError = null
+                    }) { Text(stringResource(R.string.group_radius_discard)) }
                 },
-                onClose = {
-                    showPlaceEditor = false
-                    editingPlaceId = null
+                dismissButton = {
+                    TextButton(onClick = { confirmDiscardPlace = false }) {
+                        Text(stringResource(R.string.group_radius_keep))
+                    }
                 },
             )
         }
@@ -1046,7 +1160,10 @@ fun FamilyMap(
     membersLoaded: Boolean,
     places: List<FamilyPlace>,
     selectedPlaceId: String?,
-    placingNewSpot: Boolean,
+    draftPlace: FamilyPlace?,
+    editorOpenTick: Int,
+    onMoveDraftPlace: (LatLng) -> Unit,
+    onPlaceOccupantsChanged: (Map<String, Int>) -> Unit,
     colors: Map<String, Int>, // each member's own colour, from PersonColors
     onProjected: (List<MapSpot>) -> Unit, // where each dot sits on screen, after every camera move
     me: Member?,
@@ -1076,7 +1193,9 @@ fun FamilyMap(
     val currentOnDotTapped by rememberUpdatedState(onDotTapped)
     val currentOnPlaceTapped by rememberUpdatedState(onPlaceTapped)
     val currentOnLongPressPlace by rememberUpdatedState(onLongPressPlace)
-    val currentPlacingNewSpot by rememberUpdatedState(placingNewSpot)
+    val currentDraftPlace by rememberUpdatedState(draftPlace)
+    val currentOnMoveDraftPlace by rememberUpdatedState(onMoveDraftPlace)
+    val currentOnOccupantsChanged by rememberUpdatedState(onPlaceOccupantsChanged)
     val currentOnRested by rememberUpdatedState(onRested)
     val currentPaddingTop by rememberUpdatedState(paddingTop)
     val currentPaddingBottom by rememberUpdatedState(paddingBottom)
@@ -1135,12 +1254,15 @@ fun FamilyMap(
     var restedAt by remember { mutableIntStateOf(0) }
     var groups by remember { mutableStateOf(emptyList<List<String>>()) }
     var joined by remember { mutableStateOf(emptySet<String>()) }
+    var placeOccupants by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var insidePlacesBefore by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
 
     // The group whose bubble is open: who was in it when it was tapped. It stays open only while a
     // group holding all of them still exists (see the grouping effect), so a zoom that pulls an
     // overlap-only group apart closes it. bubbleTap goes up on each tap that should fly the camera in.
     var bubbleUids by remember { mutableStateOf<List<String>?>(null) }
     var returnBubbleUids by remember { mutableStateOf<List<String>?>(null) }
+    var returnPlaceId by remember { mutableStateOf<String?>(null) }
     var returnCamera by remember { mutableStateOf<CameraPosition?>(null) }
     var pendingReturnBubble by remember { mutableStateOf<List<String>?>(null) }
     var fromBubbleUid by remember { mutableStateOf<String?>(null) }
@@ -1152,6 +1274,8 @@ fun FamilyMap(
     // per group, which is drawn as a single dot.
     val latestMembers by rememberUpdatedState(members)
     val latestGroups by rememberUpdatedState(groups)
+    val latestPlaces by rememberUpdatedState(places)
+    val latestPlaceOccupants by rememberUpdatedState(placeOccupants)
     val latestNow by rememberUpdatedState(now)
     val latestMe by rememberUpdatedState(me)
     val latestLocation by rememberUpdatedState(myLocation)
@@ -1159,8 +1283,9 @@ fun FamilyMap(
     fun project(m: MapLibreMap) {
         fun at(p: LatLng) = m.projection.toScreenLocation(p).let { Offset(it.x, it.y) }
         val myUid = FirebaseAuth.getInstance().currentUser?.uid
+        val inPlaces = latestPlaceOccupants.values.flatten().toSet()
         val grouped = latestGroups.flatten().toSet()
-        val singles = latestMembers.filter { it.uid !in grouped }.mapNotNull { member ->
+        val singles = latestMembers.filter { it.uid !in grouped && it.uid !in inPlaces }.mapNotNull { member ->
             val lat = member.lat ?: return@mapNotNull null
             val lng = member.lng ?: return@mapNotNull null
             MapSpot(member.uid, listOf(member.uid), at(LatLng(lat, lng)))
@@ -1172,9 +1297,16 @@ fun FamilyMap(
             val centre = groupCentre(uids, latestMembers, myUid, whereAmI(latestLocation, latestMe)) ?: return@mapNotNull null
             MapSpot(groupFace(others, latestNow).uid, uids, at(centre))
         }
-        latestOnProjected(singles + crowds)
+        val placesById = latestPlaces.associateBy { it.id }
+        val placeSpots = latestPlaceOccupants.mapNotNull { (placeId, uids) ->
+            val place = placesById[placeId] ?: return@mapNotNull null
+            val others = uids.filter { it != myUid }.mapNotNull { byUid[it] }
+            if (others.isEmpty()) return@mapNotNull null
+            MapSpot(groupFace(others, latestNow).uid, others.map { it.uid }, at(LatLng(place.lat, place.lng)))
+        }
+        latestOnProjected(singles + crowds + placeSpots)
     }
-    LaunchedEffect(map, members, groups) { map?.let { project(it) } }
+    LaunchedEffect(map, members, groups, places, placeOccupants) { map?.let { project(it) } }
 
     // Rain on the map. The layer goes under the family dots so nobody is painted over, and is taken
     // out again when switched off so its tiles stop being held. It is fetched on switch-on and on
@@ -1244,8 +1376,9 @@ fun FamilyMap(
         timedOut = loadTimedOut,
     )
 
-    val meGrouped = groups.any { g -> FirebaseAuth.getInstance().currentUser?.uid in g }
-    val meSelected = FirebaseAuth.getInstance().currentUser?.uid?.let { it == selectedUid } ?: (selectedUid == "me")
+    val myUidNow = FirebaseAuth.getInstance().currentUser?.uid
+    val meGrouped = myUidNow != null && (groups.any { myUidNow in it } || placeOccupants.values.any { myUidNow in it })
+    val meSelected = myUidNow?.let { it == selectedUid } ?: (selectedUid == "me")
     val currentMeGrouped by rememberUpdatedState(meGrouped)
     val currentMeSelected by rememberUpdatedState(meSelected)
 
@@ -1288,10 +1421,16 @@ fun FamilyMap(
                     val cy = (currentPaddingTop + (viewH - currentPaddingBottom())) / 2f
                     m.projection.fromScreenLocation(android.graphics.PointF(viewW / 2f, cy))
                 }
-                // A tap near a dot opens its card; a tap near a place pin opens the place card; empty map closes both.
+                // While editing a place, any tap moves the pin there (1A). Otherwise a tap near a dot
+                // opens its card, a tap near a place pin opens its card (+ bubble if occupied), and
+                // empty map closes both.
                 val reach = TAP_REACH_DP * context.resources.displayMetrics.density
                 m.addOnMapClickListener { point ->
-                    if (currentPlacingNewSpot) return@addOnMapClickListener false
+                    if (currentDraftPlace != null) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        currentOnMoveDraftPlace(point)
+                        return@addOnMapClickListener true
+                    }
                     val at = m.projection.toScreenLocation(point)
                     val hit = m.queryRenderedFeatures(
                         RectF(at.x - reach, at.y - reach, at.x + reach, at.y + reach),
@@ -1306,6 +1445,7 @@ fun FamilyMap(
                         } else {
                             bubbleUids = null
                             returnBubbleUids = null
+                            returnPlaceId = null
                             returnCamera = null
                             pendingReturnBubble = null
                             currentOnDotTapped(hit.getStringProperty("uid"))
@@ -1318,6 +1458,7 @@ fun FamilyMap(
                     ).firstOrNull()
                     bubbleUids = null
                     returnBubbleUids = null
+                    returnPlaceId = null
                     returnCamera = null
                     pendingReturnBubble = null
                     currentOnDotTapped(null)
@@ -1325,7 +1466,11 @@ fun FamilyMap(
                     placeHit != null
                 }
                 m.addOnMapLongClickListener { point ->
-                    if (currentPlacingNewSpot) return@addOnMapLongClickListener false
+                    if (currentDraftPlace != null) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        currentOnMoveDraftPlace(point)
+                        return@addOnMapLongClickListener true
+                    }
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     currentOnLongPressPlace(point)
                     true
@@ -1392,15 +1537,26 @@ fun FamilyMap(
     // Redraw the family whenever the list changes, and on each 30-second recheck.
     // Where I am: a live fix first, else what my own record last said.
     fun myPlace() = whereAmI(myLocation, me)
-    LaunchedEffect(map, members, selectedUid, restedAt, myLocation, me, GroupRadius.meters) {
+    LaunchedEffect(map, members, places, draftPlace?.id, draftPlace != null, selectedUid, restedAt, myLocation, me, GroupRadius.meters) {
         val m = map ?: return@LaunchedEffect
         val myUid = FirebaseAuth.getInstance().currentUser?.uid
         val touch = DOT_TOUCH_DP * context.resources.displayMetrics.density
+        // Fold anyone inside a place pin (except the person currently picked, or while editing that pin).
+        val activePlaces = if (draftPlace != null) places.filter { it.id != draftPlace.id } else places
+        val peopleSpots = members.filter { it.uid != selectedUid && it.lat != null && it.lng != null }
+            .map { Triple(it.uid, it.lat!!, it.lng!!) } +
+            listOfNotNull(if (myUid != null && myUid != selectedUid) myPlace()?.let { Triple(myUid, it.latitude, it.longitude) } else null)
+        val occ = Places.occupants(activePlaces, peopleSpots, insidePlacesBefore)
+        placeOccupants = occ
+        insidePlacesBefore = occ.mapValues { it.value.toSet() }
+        currentOnOccupantsChanged(occ.mapValues { it.value.size })
+        val inAnyPlace = occ.values.flatten().toSet()
+
         fun spot(uid: String, at: LatLng) = m.projection.toScreenLocation(at).let { Grouping.Spot(uid, at.latitude, at.longitude, it.x, it.y) }
-        // The person picked comes out of their group and is drawn on their own; the rest stay grouped.
-        val spots = members.filter { it.uid != selectedUid && it.lat != null && it.lng != null }
+        // The person picked, and anyone folded into a place pin, are left out of ordinary groups.
+        val spots = members.filter { it.uid != selectedUid && it.uid !in inAnyPlace && it.lat != null && it.lng != null }
             .map { spot(it.uid, LatLng(it.lat!!, it.lng!!)) } +
-            listOfNotNull(if (myUid != null && myUid != selectedUid) myPlace()?.let { spot(myUid, it) } else null)
+            listOfNotNull(if (myUid != null && myUid != selectedUid && myUid !in inAnyPlace) myPlace()?.let { spot(myUid, it) } else null)
         val result = Grouping.group(spots, GroupRadius.meters.toDouble(), touch, joined)
         groups = result.groups.filter { it.size > 1 }
         joined = result.joined
@@ -1418,13 +1574,14 @@ fun FamilyMap(
 
     // Choosing a person (from the map, the family box, or the bubble itself), or Show everyone,
     // puts the bubble away: the card or the wide view takes over. If the person was picked outside
-    // the bubble, forget any prior group to return to.
+    // the bubble, forget any prior group or place to return to.
     LaunchedEffect(selectedUid) {
         if (selectedUid != null) {
             bubbleUids = null
             pendingReturnBubble = null
             if (selectedUid != fromBubbleUid) {
                 returnBubbleUids = null
+                returnPlaceId = null
                 returnCamera = null
             }
             fromBubbleUid = null
@@ -1432,12 +1589,23 @@ fun FamilyMap(
     }
     LaunchedEffect(cardDismissed) {
         if (cardDismissed == 0) return@LaunchedEffect
-        val uids = returnBubbleUids ?: return@LaunchedEffect
+        val backPlace = returnPlaceId
+        val uids = returnBubbleUids
         val savedCam = returnCamera
+        returnPlaceId = null
         returnBubbleUids = null
         returnCamera = null
-        pendingReturnBubble = uids
         val m = map
+        if (backPlace != null) {
+            currentOnPlaceTapped(backPlace)
+            if (m != null && savedCam != null) {
+                m.cancelTransitions()
+                m.animateCamera(CameraUpdateFactory.newCameraPosition(savedCam), 700)
+            }
+            return@LaunchedEffect
+        }
+        if (uids == null) return@LaunchedEffect
+        pendingReturnBubble = uids
         if (m != null && savedCam != null) {
             m.cancelTransitions()
             m.animateCamera(
@@ -1453,15 +1621,17 @@ fun FamilyMap(
     LaunchedEffect(fitRequest) {
         bubbleUids = null
         returnBubbleUids = null
+        returnPlaceId = null
         returnCamera = null
         pendingReturnBubble = null
     }
     BackHandler(enabled = bubbleUids != null) { bubbleUids = null }
 
     // Redraw the family whenever the list or the groups change, and on each 30-second recheck.
-    LaunchedEffect(style, members, membersLoaded, now, selectedUid, groups) {
+    LaunchedEffect(style, members, membersLoaded, now, selectedUid, groups, placeOccupants) {
         val s = style ?: return@LaunchedEffect
-        showFamily(context, s, members, colors, now, selectedUid, groups, myPlace())
+        val inPlaces = placeOccupants.values.flatten().toSet()
+        showFamily(context, s, members, colors, now, selectedUid, groups, inPlaces, myPlace())
         if (membersLoaded) {
             map?.let { project(it) }
             familyDrawn = true
@@ -1474,10 +1644,13 @@ fun FamilyMap(
         showSelectedTrail(context, s, members, me, colors, now, selectedUid, sharing, myPlace())
     }
 
-    // Draw labelled family places and dashed reach-zone rings underneath trails and person dots.
-    LaunchedEffect(style, places, selectedPlaceId) {
+    // Draw labelled family places (with occupant count badges, 2A) and dashed reach rings live.
+    LaunchedEffect(style, places, selectedPlaceId, placeOccupants, draftPlace) {
         val s = style ?: return@LaunchedEffect
-        showPlaces(context, s, places, selectedPlaceId)
+        val shownPlaces = if (draftPlace == null) places else places.filter { it.id != draftPlace.id } + draftPlace
+        val activeSelected = draftPlace?.id ?: selectedPlaceId
+        val counts = placeOccupants.mapValues { it.value.size }
+        showPlaces(context, s, shownPlaces, activeSelected, counts)
     }
 
     // Picking a person flies the camera to them, aimed at the gap between the top card and the
@@ -1513,22 +1686,99 @@ fun FamilyMap(
         }
     }
 
-    LaunchedEffect(map, selectedPlaceId) {
+    LaunchedEffect(map, selectedPlaceId, draftPlace != null) {
         val m = map ?: return@LaunchedEffect
+        if (draftPlace != null) return@LaunchedEffect
         val place = places.find { it.id == selectedPlaceId } ?: return@LaunchedEffect
         if (m.locationComponent.isLocationComponentActivated) m.locationComponent.cameraMode = CameraMode.NONE
         m.cancelTransitions()
         withFrameNanos { }
         val zoom = maxOf(m.cameraPosition.zoom, STREET_ZOOM)
+        val hasBubble = placeOccupants[place.id].orEmpty().isNotEmpty()
+        val topPad = paddingTop + if (hasBubble) (156 * density).toInt() else tagRoom
         m.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder()
                     .target(LatLng(place.lat, place.lng))
                     .zoom(zoom)
-                    .padding(0.0, (paddingTop + tagRoom).toDouble(), 0.0, paddingBottom().toDouble())
+                    .padding(0.0, topPad.toDouble(), 0.0, paddingBottom().toDouble())
                     .build()
             ),
             700,
+        )
+    }
+
+    fun visibleSpanDp(): Float {
+        val hPx = (mapView.height - paddingTop - paddingBottom()).coerceAtLeast(1)
+        val wPx = mapView.width.coerceAtLeast(1)
+        return minOf(wPx, hPx) / density
+    }
+
+    var lastMovedTick by remember { mutableIntStateOf(0) }
+    var lastRadiusTick by remember { mutableIntStateOf(0) }
+
+    // Opening the bottom-sheet editor frames the pin and its reach ring in the visible map above.
+    LaunchedEffect(map, editorOpenTick) {
+        val m = map ?: return@LaunchedEffect
+        if (editorOpenTick == 0) return@LaunchedEffect
+        val dp = currentDraftPlace ?: return@LaunchedEffect
+        if (m.locationComponent.isLocationComponentActivated) m.locationComponent.cameraMode = CameraMode.NONE
+        delay(80)
+        m.cancelTransitions()
+        val zoom = Places.idealZoomForRadius(dp.radiusMeters, dp.lat, visibleSpanDp())
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(dp.lat, dp.lng))
+                    .zoom(zoom)
+                    .padding(0.0, paddingTop.toDouble(), 0.0, paddingBottom().toDouble())
+                    .build()
+            ),
+            450,
+        )
+    }
+
+    // Tapping the map while editing moves the pin and centers on the new spot at the current zoom.
+    LaunchedEffect(map, draftPlace?.lat, draftPlace?.lng) {
+        val m = map ?: return@LaunchedEffect
+        val dp = draftPlace ?: return@LaunchedEffect
+        if (editorOpenTick == 0) return@LaunchedEffect
+        if (lastMovedTick != editorOpenTick) {
+            lastMovedTick = editorOpenTick
+            return@LaunchedEffect
+        }
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(dp.lat, dp.lng))
+                    .zoom(m.cameraPosition.zoom)
+                    .padding(0.0, paddingTop.toDouble(), 0.0, paddingBottom().toDouble())
+                    .build()
+            ),
+            300,
+        )
+    }
+
+    // Resizing the reach ring only adjusts zoom when it nears the viewport edges or gets too small.
+    LaunchedEffect(map, draftPlace?.radiusMeters, draftPlace?.notify) {
+        val m = map ?: return@LaunchedEffect
+        val dp = draftPlace ?: return@LaunchedEffect
+        if (editorOpenTick == 0 || !dp.notify) return@LaunchedEffect
+        if (lastRadiusTick != editorOpenTick) {
+            lastRadiusTick = editorOpenTick
+            return@LaunchedEffect
+        }
+        val nextZoom = Places.adjustedZoomForRadius(m.cameraPosition.zoom, dp.radiusMeters, dp.lat, visibleSpanDp())
+            ?: return@LaunchedEffect
+        m.easeCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(dp.lat, dp.lng))
+                    .zoom(nextZoom)
+                    .padding(0.0, paddingTop.toDouble(), 0.0, paddingBottom().toDouble())
+                    .build()
+            ),
+            220,
         )
     }
 
@@ -1603,12 +1853,39 @@ fun FamilyMap(
         if (loadState == MapLoadState.DONE) {
             edgeMarkers { uids ->
                 currentOnDotTapped(null) // a card that was open makes way
-                currentOnGroupTapped(uids)
+                val myUidEdge = FirebaseAuth.getInstance().currentUser?.uid
+                val matchedPlace = latestPlaceOccupants.entries.firstOrNull { (_, occ) ->
+                    val others = occ.filter { it != myUidEdge }
+                    others.isNotEmpty() && uids.size == others.size && others.containsAll(uids)
+                }?.key
+                if (matchedPlace != null) {
+                    currentOnPlaceTapped(matchedPlace)
+                } else {
+                    currentOnGroupTapped(uids)
+                }
             }
-            val open = bubbleUids?.let { u -> groups.firstOrNull { g -> g.containsAll(u) } }
             val m = map
+            val openPlace = if (draftPlace == null) places.firstOrNull { it.id == selectedPlaceId } else null
+            val openPlaceOcc = openPlace?.let { placeOccupants[it.id].orEmpty() }.orEmpty()
+            val open = bubbleUids?.let { u -> groups.firstOrNull { g -> g.containsAll(u) } }
             val centre = if (open != null) groupCentre(open, members, FirebaseAuth.getInstance().currentUser?.uid, myPlace()) else null
-            if (open != null && m != null && centre != null) {
+            if (openPlace != null && openPlaceOcc.isNotEmpty() && m != null) {
+                val inPlace = people.filter { it.uid in openPlaceOcc }.sortedWith(compareBy({ !it.isYou }, { it.name.lowercase() }))
+                val placeLatLng = LatLng(openPlace.lat, openPlace.lng)
+                BubbleLayer(
+                    spot = { camTick.let { m.projection.toScreenLocation(placeLatLng) }.let { Offset(it.x, it.y) } },
+                    people = inPlace,
+                    now = now,
+                    aboveSpot = 48.dp,
+                    onPick = { uid ->
+                        returnPlaceId = openPlace.id
+                        returnBubbleUids = null
+                        returnCamera = CameraPosition.Builder(m.cameraPosition).target(placeLatLng).build()
+                        fromBubbleUid = uid
+                        onGroupPick(uid)
+                    },
+                )
+            } else if (open != null && m != null && centre != null) {
                 val inBubble = people.filter { it.uid in open }.sortedWith(compareBy({ !it.isYou }, { it.name.lowercase() }))
                 BubbleLayer(
                     spot = { camTick.let { m.projection.toScreenLocation(centre) }.let { Offset(it.x, it.y) } },
@@ -1616,6 +1893,7 @@ fun FamilyMap(
                     now = now,
                     onPick = { uid ->
                         returnBubbleUids = open
+                        returnPlaceId = null
                         returnCamera = CameraPosition.Builder(m.cameraPosition).target(centre).build()
                         fromBubbleUid = uid
                         onGroupPick(uid)
@@ -1636,8 +1914,8 @@ private fun EdgeLayer(
 
 // Its own function so that the bubble following the camera redraws only itself, not the whole map screen.
 @Composable
-private fun BubbleLayer(spot: () -> Offset, people: List<Person>, now: Long, onPick: (String) -> Unit) {
-    GroupBubble(people = people, now = now, anchor = spot(), onPick = onPick)
+private fun BubbleLayer(spot: () -> Offset, people: List<Person>, now: Long, onPick: (String) -> Unit, aboveSpot: Dp = 30.dp) {
+    GroupBubble(people = people, now = now, anchor = spot(), onPick = onPick, aboveSpot = aboveSpot)
 }
 
 // Where I am: a live fix first, else what my own record last said.
@@ -1779,13 +2057,19 @@ private fun markerImage(
     return id
 }
 
-private fun placeMarkerImage(context: Context, style: Style, place: FamilyPlace, selected: Boolean): String {
-    val id = PlaceMarkers.id(place, selected)
-    if (style.getImage(id) == null) style.addImage(id, PlaceMarkers.draw(context, place, selected))
+private fun placeMarkerImage(context: Context, style: Style, place: FamilyPlace, selected: Boolean, count: Int = 0): String {
+    val id = PlaceMarkers.id(place, selected, count)
+    if (style.getImage(id) == null) style.addImage(id, PlaceMarkers.draw(context, place, selected, count))
     return id
 }
 
-private fun showPlaces(context: Context, style: Style, places: List<FamilyPlace>, selectedPlaceId: String?) {
+private fun showPlaces(
+    context: Context,
+    style: Style,
+    places: List<FamilyPlace>,
+    selectedPlaceId: String?,
+    counts: Map<String, Int> = emptyMap(),
+) {
     val zoneFeatures = places.filter { it.notify }.map { place ->
         val ring = Places.circleRing(place.lat, place.lng, place.radiusMeters.toDouble())
             .map { (lng, lat) -> Point.fromLngLat(lng, lat) }
@@ -1799,7 +2083,7 @@ private fun showPlaces(context: Context, style: Style, places: List<FamilyPlace>
     val pinFeatures = places.map { place ->
         Feature.fromGeometry(Point.fromLngLat(place.lng, place.lat)).apply {
             addStringProperty("placeId", place.id)
-            addStringProperty("icon", placeMarkerImage(context, style, place, place.id == selectedPlaceId))
+            addStringProperty("icon", placeMarkerImage(context, style, place, place.id == selectedPlaceId, counts[place.id] ?: 0))
         }
     }
     style.getSourceAs<GeoJsonSource>(PLACES_SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
@@ -2200,12 +2484,12 @@ private fun casingAlpha(alpha: Double): Double = (alpha * 0.90).coerceIn(0.18, 0
 
 private fun showFamily(
     context: Context, style: Style, members: List<Member>, colors: Map<String, Int>, now: Long, selectedUid: String?,
-    groups: List<List<String>>, myPlace: LatLng?,
+    groups: List<List<String>>, inPlaces: Set<String>, myPlace: LatLng?,
 ) {
     val myUid = FirebaseAuth.getInstance().currentUser?.uid
     val grouped = groups.flatten().toSet()
-    // Someone with no position yet has a row but no dot.
-    val single = members.filter { it.uid !in grouped }.mapNotNull { member ->
+    // Someone with no position yet has a row but no dot. Someone inside a place pin folds into that pin.
+    val single = members.filter { it.uid !in grouped && it.uid !in inPlaces }.mapNotNull { member ->
         val lat = member.lat ?: return@mapNotNull null
         val lng = member.lng ?: return@mapNotNull null
         Feature.fromGeometry(Point.fromLngLat(lng, lat)).apply {

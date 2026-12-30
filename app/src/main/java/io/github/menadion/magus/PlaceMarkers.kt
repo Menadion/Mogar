@@ -276,13 +276,14 @@ fun PlaceIconGlyph(icon: PlaceIcon, tint: Color, modifier: Modifier = Modifier) 
 // ICON_ANCHOR_CENTER lands the tip directly on (place.lat, place.lng) and the reach ring's center.
 object PlaceMarkers {
     private const val PRIMARY = 0xFF2F55C4.toInt()
+    private const val ON_SURFACE = 0xFF1A1B20.toInt()
     private const val WHITE = 0xFFFFFFFF.toInt()
     private const val SHADOW = 0x33000000
 
-    fun id(place: FamilyPlace, selected: Boolean): String =
-        "place:${place.icon.key}:${place.swatch.hex}:${if (selected) "sel:" else ""}${place.name}"
+    fun id(place: FamilyPlace, selected: Boolean, count: Int = 0): String =
+        "place:${place.icon.key}:${place.swatch.hex}:${if (selected) "sel:" else ""}${if (count > 0) "x$count:" else ""}${place.name}"
 
-    fun draw(context: Context, place: FamilyPlace, selected: Boolean): Bitmap {
+    fun draw(context: Context, place: FamilyPlace, selected: Boolean, count: Int = 0): Bitmap {
         val metrics = context.resources.displayMetrics
         val density = metrics.density
         fun dp(v: Float) = v * density
@@ -306,10 +307,31 @@ object PlaceMarkers {
         val tagGap = dp(4f)
         val margin = dp(7f)
 
-        val topExtent = pinHeight + haloExtra
+        val hasBadge = count > 0
+        val countText = if (count > 99) "99+" else count.toString()
+        val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bold
+            textSize = sp(12.5f)
+            color = WHITE
+        }
+        val badgeRadius = if (hasBadge) max(dp(10.5f), countPaint.measureText(countText) / 2f + dp(4.5f)) else 0f
+        val badgeOffsetX = dp(13f)
+        val badgeOffsetUp = dp(33f)
+
+        val topExtent = max(
+            pinHeight + haloExtra,
+            if (hasBadge) badgeOffsetUp + badgeRadius + dp(2.5f) else 0f,
+        )
         val bottomExtent = tagGap + tagHeight
         val halfHeight = max(topExtent, bottomExtent) + margin
-        val width = (max(tagWidth, (bulbRadius + borderWidth + haloExtra) * 2f) + margin * 2f).toInt() + 1
+        val halfWidth = max(
+            tagWidth / 2f,
+            max(
+                bulbRadius + borderWidth + haloExtra,
+                if (hasBadge) badgeOffsetX + badgeRadius + dp(2.5f) else 0f,
+            ),
+        )
+        val width = (halfWidth * 2f + margin * 2f).toInt() + 1
         val height = (halfHeight * 2f).toInt() + 1
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -368,6 +390,23 @@ object PlaceMarkers {
             sizePx = iconSize,
             color = WHITE,
         )
+
+        // Occupant count badge on the teardrop's upper-right shoulder (2A).
+        if (hasBadge) {
+            val bx = cx + badgeOffsetX
+            val by = cy - badgeOffsetUp
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            badgePaint.color = WHITE
+            canvas.drawCircle(bx, by, badgeRadius + dp(2f), badgePaint)
+            badgePaint.color = ON_SURFACE
+            canvas.drawCircle(bx, by, badgeRadius, badgePaint)
+            canvas.drawText(
+                countText,
+                bx - countPaint.measureText(countText) / 2f,
+                by - (countPaint.ascent() + countPaint.descent()) / 2f,
+                countPaint,
+            )
+        }
 
         // Bottom label pill anchored directly beneath the pin tip.
         val tagTop = cy + tagGap
