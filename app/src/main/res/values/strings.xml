@@ -354,4 +354,57 @@
     <!-- Update download notification -->
     <string name="channel_updates">Updates</string>
     <string name="update_notification">Downloading Mogar %1$s</string>
+
+    <!-- Labelled places -->
+    <string name="places">Places</string>
+    <string name="place_add">Add place</string>
+    <string name="place_new_title">New place</string>
+    <string name="place_edit_title">Edit place</string>
+    <string name="place_edit">Edit</string>
+    <string name="place_deleting">Deleting…</string>
+    <string name="place_move_map_hint">Move the map to put the pin on the spot</string>
+    <string name="place_here">Place here</string>
+    <string name="place_name_label">Place name</string>
+    <string name="place_name_hint">e.g. Home, School</string>
+    <string name="place_icon_section">Icon</string>
+    <string name="place_color_section">Color</string>
+    <string name="place_notify_title">Notify on arrival</string>
+    <string name="place_notify_subtitle">Alerts you when someone in your family gets near</string>
+    <string name="place_reach_radius">Reach radius</string>
+    <string name="place_radius_label">Reach radius · %1$d m</string>
+    <string name="place_radius_range_hint">Enter %1$d to %2$d m</string>
+    <string name="place_radius_m">%1$d m</string>
+    <string name="place_notifications_off">Notifications off</string>
+    <string name="place_added_by_you_radius">Added by you · %1$d m</string>
+    <string name="place_added_by_you_off">Added by you · Notifications off</string>
+    <string name="place_added_by_other">Added by %1$s</string>
+    <string name="place_added_by_other_radius">Added by %1$s · %2$d m</string>
+    <string name="place_delete_title">Delete %1$s?</string>
+    <string name="place_delete_text">Everyone in your family will stop seeing it on the map.</string>
+    <string name="place_discard_text">Your changes to this place will be lost.</string>
+    <string name="channel_place_arrivals">Place arrivals</string>
+    <string name="place_arrived_title">%1$s reached %2$s</string>
+    <string name="place_arrived_body">Tap to see them on the map.</string>
+
+    <string name="place_icon_home">Home</string>
+    <string name="place_icon_work">Work</string>
+    <string name="place_icon_school">School</string>
+    <string name="place_icon_shop">Shop</string>
+    <string name="place_icon_transit">Transit</string>
+    <string name="place_icon_food">Food</string>
+    <string name="place_icon_church">Church</string>
+    <string name="place_icon_star">Star</string>
+    <string name="place_icon_clinic">Clinic</string>
+    <string name="place_icon_airport">Airport</string>
+    <string name="place_icon_park">Park</string>
+    <string name="place_icon_family">Family</string>
+
+    <string name="place_color_slate">Slate</string>
+    <string name="place_color_cobalt">Cobalt</string>
+    <string name="place_color_forest">Forest</string>
+    <string name="place_color_rust">Rust</string>
+    <string name="place_color_berry">Berry</string>
+    <string name="place_color_plum">Plum</string>
+    <string name="place_color_teal">Teal</string>
+    <string name="place_color_ochre">Ochre</string>
 </resources>

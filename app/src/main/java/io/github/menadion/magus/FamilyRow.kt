@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -77,6 +78,7 @@ fun FamilyRow(
     scroll: LazyListState, // held by the map screen, so a scrolled row stays put while a card is open
     onPick: (String) -> Unit,
     onSeeAll: () -> Unit,
+    onAddPlace: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -89,6 +91,11 @@ fun FamilyRow(
         Column(modifier = Modifier.navigationBarsPadding().padding(start = 20.dp, top = 8.dp, end = 8.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.family), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onAddPlace, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.place_add), style = MaterialTheme.typography.bodyMedium)
+                }
                 TextButton(onClick = onSeeAll, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.see_all), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = MaterialTheme.typography.labelLarge.fontWeight))
                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
@@ -225,7 +232,18 @@ private fun PersonColumn(person: Person, now: Long, onPick: () -> Unit, modifier
 // the panel, so a big family never grows it. Spec: HANDOFF.md section 6; since 2026-09-25 evening
 // the panel around it (BottomPanel) sets the size and shape.
 @Composable
-fun FamilyList(people: List<Person>, now: Long, onPick: (String) -> Unit, onClose: () -> Unit) {
+fun FamilyList(
+    people: List<Person>,
+    now: Long,
+    onPick: (String) -> Unit,
+    onClose: () -> Unit,
+    places: List<FamilyPlace> = emptyList(),
+    myUid: String? = null,
+    myPersonId: String? = null,
+    members: List<Member> = emptyList(),
+    onPickPlace: (String) -> Unit = {},
+    onAddPlace: () -> Unit = {},
+) {
     val colors = MaterialTheme.colorScheme
     Column(
         modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
@@ -242,6 +260,37 @@ fun FamilyList(people: List<Person>, now: Long, onPick: (String) -> Unit, onClos
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             groupedPeopleItems(people, now, onPick)
+            item(key = "places-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.places),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onAddPlace, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.place_add))
+                    }
+                }
+            }
+            items(places, key = { "place:${it.id}" }) { place ->
+                val mine = place.isMine(myUid, myPersonId, members)
+                val maker = place.makerName(members, myUid, myPersonId)
+                val subtitle = when {
+                    mine && place.notify -> stringResource(R.string.place_added_by_you_radius, place.radiusMeters)
+                    mine -> stringResource(R.string.place_added_by_you_off)
+                    maker != null && place.notify -> stringResource(R.string.place_added_by_other_radius, maker, place.radiusMeters)
+                    maker != null -> stringResource(R.string.place_added_by_other, maker)
+                    place.notify -> stringResource(R.string.place_radius_m, place.radiusMeters)
+                    else -> stringResource(R.string.place_notifications_off)
+                }
+                PlaceListRow(place = place, subtitle = subtitle, onPick = { onPickPlace(place.id) })
+            }
         }
         Text(
             stringResource(R.string.tap_name_hint),

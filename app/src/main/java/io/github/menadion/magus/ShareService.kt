@@ -47,6 +47,7 @@ class ShareService : Service() {
     private var lastUploadElapsed = 0L
     private var locationSwitch: BroadcastReceiver? = null
     private var familyWatch: ListenerRegistration? = null
+    private var placesWatch: ListenerRegistration? = null
 
     private val onLocation = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -57,8 +58,9 @@ class ShareService : Service() {
                 TrailStore.record(this@ShareService, loc)
             }
             val latest = result.lastLocation ?: return
+            val enteredRing = PlaceArrivalNotifier.shouldSendImmediateOnRingEntry(latest)
             val elapsed = SystemClock.elapsedRealtime()
-            if (lastUploadElapsed == 0L || elapsed - lastUploadElapsed >= SHARE_EVERY_MS) {
+            if (enteredRing || lastUploadElapsed == 0L || elapsed - lastUploadElapsed >= SHARE_EVERY_MS) {
                 lastUploadElapsed = elapsed
                 Family.sendLocation(this@ShareService, latest)
             }
@@ -108,6 +110,9 @@ class ShareService : Service() {
                 FamilySharingNotifier.onMembers(this, list)
             }
         }
+        if (placesWatch == null) {
+            placesWatch = Places.listen(this) {}
+        }
         // No "it's on" for a reminder tap: the notification above is the proof, and a second one
         // saying the same thing was noise (M, 2026-12-02).
         if (!listening) {
@@ -133,6 +138,8 @@ class ShareService : Service() {
     override fun onDestroy() {
         familyWatch?.remove()
         familyWatch = null
+        placesWatch?.remove()
+        placesWatch = null
         isRunning = false
         client.removeLocationUpdates(onLocation)
         locationSwitch?.let { runCatching { unregisterReceiver(it) } }

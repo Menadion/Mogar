@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
@@ -134,6 +135,7 @@ import org.maplibre.android.style.expressions.Expression.literal
 import org.maplibre.android.style.expressions.Expression.rgba
 import org.maplibre.android.style.expressions.Expression.stop
 import org.maplibre.android.style.expressions.Expression.switchCase
+import org.maplibre.android.style.expressions.Expression.toColor
 import org.maplibre.android.style.layers.Property.ICON_ANCHOR_CENTER
 import org.maplibre.android.style.layers.Property.LINE_CAP_BUTT
 import org.maplibre.android.style.layers.Property.LINE_CAP_ROUND
@@ -144,6 +146,8 @@ import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillColor
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.iconAnchor
 import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
@@ -157,6 +161,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
@@ -169,6 +174,7 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 
 // OpenFreeMap: free map tiles, no key. Swapping to an offline file later changes only this line.
 internal const val MAP_STYLE ="https://tiles.openfreemap.org/styles/liberty"
@@ -185,6 +191,11 @@ private const val SEND_EVERY_MS = 60_000L
 
 private const val FAMILY_SOURCE = "family"
 private const val ME_SOURCE = "me"
+private const val PLACES_ZONE_SOURCE = "places-zones"
+private const val PLACES_ZONE_FILL_LAYER = "places-zone-fill"
+private const val PLACES_ZONE_LINE_LAYER = "places-zone-line"
+private const val PLACES_SOURCE = "places"
+private const val PLACES_PINS_LAYER = "places-pins"
 private const val TRAIL_SOURCE = "trail"
 private const val TRAIL_OLDER_SOURCE = "trail-older"
 private const val TRAIL_START_SOURCE = "trail-start"
@@ -340,6 +351,13 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
 
     var members by remember { mutableStateOf(emptyList<Member>()) }
     var membersLoaded by remember(code) { mutableStateOf(false) }
+    var places by remember(code) { mutableStateOf(emptyList<FamilyPlace>()) }
+    var selectedPlaceId by rememberSaveable(code) { mutableStateOf<String?>(null) }
+    var placingNewSpot by rememberSaveable(code) { mutableStateOf(false) }
+    var showPlaceEditor by rememberSaveable(code) { mutableStateOf(false) }
+    var editingPlaceId by rememberSaveable(code) { mutableStateOf<String?>(null) }
+    var editorLat by rememberSaveable(code) { mutableStateOf(0.0) }
+    var editorLng by rememberSaveable(code) { mutableStateOf(0.0) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var selectedUid by remember { mutableStateOf<String?>(null) }
     // Show everyone stays up from the first pick until it's tapped; closing a card leaves the map
@@ -363,6 +381,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     val reminderCount = remember(showReminders) { SharingReminders.rules(context).size }
     // Where the main map is looking, for the radius window when this phone has no position to show.
     var lookingAt by remember { mutableStateOf(PHILIPPINES) }
+    var crosshairTarget by remember { mutableStateOf<() -> LatLng>({ lookingAt }) }
     var showFamilyPage by rememberSaveable { mutableStateOf(false) }
     var showWhatsNew by remember { mutableStateOf(WhatsNew.dueNow(context)) }
     var showTutorial by rememberSaveable { mutableStateOf(Tutorial.dueNow(context)) }
@@ -409,12 +428,22 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             if (name != null) familyName = name
             familyCreator = createdBy
         }
+        val placesWatch = Places.listen(context) { list -> places = list }
         val codeWatch = Family.listenJoinCode(context)
         onDispose {
             FamilySharingNotifier.setScreenOpen(false)
             registration?.remove()
             nameWatch?.remove()
+            placesWatch?.remove()
             codeWatch?.remove()
+        }
+    }
+
+    LaunchedEffect(places, members, me, membersLoaded) {
+        if (!membersLoaded) return@LaunchedEffect
+        Places.syncOrphans(code, places, members + listOfNotNull(me), myUid)
+        if (selectedPlaceId != null && places.none { it.id == selectedPlaceId }) {
+            selectedPlaceId = null
         }
     }
 
@@ -445,6 +474,13 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         joinNotice = JoinNotices.onMap ?: return@LaunchedEffect
         notice = joinNotice
         JoinNotices.onMap = null
+    }
+
+    LaunchedEffect(PlaceArrivalNotifier.onMap) {
+        val arrival = PlaceArrivalNotifier.onMap ?: return@LaunchedEffect
+        joinNotice = arrival
+        notice = arrival
+        PlaceArrivalNotifier.onMap = null
     }
 
     // The weather's loading bar: up while the frames are looked up or any weather tile is coming
@@ -580,6 +616,9 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         FamilyMap(
             members = shown,
             membersLoaded = membersLoaded,
+            places = places,
+            selectedPlaceId = selectedPlaceId,
+            placingNewSpot = placingNewSpot,
             colors = personColors,
             onProjected = { dotPoints.value = it },
             me = me,
@@ -627,15 +666,32 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             // A tap on empty map (uid null) closes whatever the panel shows.
             onDotTapped = { uid ->
                 showList = false
+                if (uid != null) selectedPlaceId = null
                 selectedUid = uid
+            },
+            onPlaceTapped = { placeId ->
+                showList = false
+                selectedUid = null
+                selectedPlaceId = placeId
+            },
+            onLongPressPlace = { point ->
+                showList = false
+                selectedUid = null
+                selectedPlaceId = null
+                editingPlaceId = null
+                editorLat = point.latitude
+                editorLng = point.longitude
+                showPlaceEditor = true
             },
             people = people,
             onGroupPick = {
                 showList = false
+                selectedPlaceId = null
                 selectedUid = it
             },
             onZoomedIn = { zoomedIn = true },
             onRested = { lookingAt = it },
+            onCrosshairReaderReady = { crosshairTarget = it },
             // Family whose dots are off the visible map, pinned to its edge and pointing at them.
             // Drawn inside the map's layer so a group's bubble can sit above them.
             edgeMarkers = { openGroup ->
@@ -660,22 +716,68 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         // (M's call, 2026-09-26, replacing the panel that rose out of the box). The panel keeps
         // showing the last picked person while it slides away.
         val selected = shownPeople.find { it.uid == selectedUid } ?: people.find { it.uid == selectedUid }
+        val selectedPlace = places.find { it.id == selectedPlaceId }
+        val allMembers = members + listOfNotNull(me)
         var shown by remember { mutableStateOf<Person?>(null) }
+        var shownPlace by remember { mutableStateOf<FamilyPlace?>(null) }
         if (selected != null) {
             shown = selected
             zoomedIn = true
         }
-        val panelOpen = showList || selected != null
+        if (selectedPlace != null) {
+            shownPlace = selectedPlace
+            zoomedIn = true
+        }
+        val panelOpen = !placingNewSpot && (showList || selected != null || selectedPlace != null)
         fun closePanel() {
             if (selectedUid != null && !showList) cardDismissed++
             showList = false
             selectedUid = null
+            selectedPlaceId = null
         }
+        fun startPlacingNewSpot() {
+            showList = false
+            selectedUid = null
+            selectedPlaceId = null
+            placingNewSpot = true
+        }
+        BackHandler(enabled = placingNewSpot) { placingNewSpot = false }
         BackHandler(enabled = panelOpen) { closePanel() }
+
+        if (placingNewSpot) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            PlaceCrosshairOverlay(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(
+                        top = with(density) { topHeight.toDp() },
+                        bottom = with(density) { bottomHeight.toDp() },
+                    ),
+            )
+        }
+
         val familyRowScroll = rememberLazyListState() // kept while the box is away, for big families
         Box(modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomHeight = it.height }) {
             AnimatedVisibility(
-                visible = !panelOpen,
+                visible = placingNewSpot,
+                enter = slideInVertically(tween(220)) { it },
+                exit = slideOutVertically(tween(220)) { it },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                PlaceSpotBar(
+                    onCancel = { placingNewSpot = false },
+                    onConfirm = {
+                        val spot = crosshairTarget()
+                        placingNewSpot = false
+                        editingPlaceId = null
+                        editorLat = spot.latitude
+                        editorLng = spot.longitude
+                        showPlaceEditor = true
+                    },
+                )
+            }
+            AnimatedVisibility(
+                visible = !placingNewSpot && !panelOpen,
                 enter = slideInVertically(tween(300)) { it },
                 exit = slideOutVertically(tween(300)) { it },
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -686,12 +788,15 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     scroll = familyRowScroll,
                     onPick = {
                         showList = false
+                        selectedPlaceId = null
                         selectedUid = it
                     },
                     onSeeAll = {
                         selectedUid = null
+                        selectedPlaceId = null
                         showList = true
                     },
+                    onAddPlace = ::startPlacingNewSpot,
                 )
             }
             AnimatedVisibility(
@@ -700,20 +805,53 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 exit = slideOutVertically(tween(300)) { it },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
+                val panelMode = when {
+                    showList -> "list"
+                    selectedPlace != null -> "place"
+                    else -> "person"
+                }
                 BottomPanel(onClose = { closePanel() }) {
-                    Crossfade(targetState = showList, label = "panel", modifier = Modifier.fillMaxWidth()) { list ->
-                        if (list) Box(modifier = Modifier.height(listPanelHeight())) {
-                            FamilyList(
-                                people = people,
-                                now = now,
-                                onPick = {
-                                    showList = false
-                                    selectedUid = it
-                                },
-                                onClose = { showList = false },
-                            )
-                        } else {
-                            shown?.let { MemberCard(person = it, now = now, onClose = { closePanel() }) }
+                    Crossfade(targetState = panelMode, label = "panel", modifier = Modifier.fillMaxWidth()) { mode ->
+                        when (mode) {
+                            "list" -> Box(modifier = Modifier.height(listPanelHeight())) {
+                                FamilyList(
+                                    people = people,
+                                    now = now,
+                                    places = places,
+                                    myUid = myUid,
+                                    myPersonId = me?.personId,
+                                    members = allMembers,
+                                    onPick = {
+                                        showList = false
+                                        selectedPlaceId = null
+                                        selectedUid = it
+                                    },
+                                    onPickPlace = { placeId ->
+                                        showList = false
+                                        selectedUid = null
+                                        selectedPlaceId = placeId
+                                    },
+                                    onAddPlace = ::startPlacingNewSpot,
+                                    onClose = { showList = false },
+                                )
+                            }
+                            "place" -> shownPlace?.let { place ->
+                                val isMine = place.isMine(myUid, me?.personId, allMembers)
+                                PlaceCard(
+                                    place = place,
+                                    isMine = isMine,
+                                    makerName = place.makerName(allMembers, myUid, me?.personId),
+                                    onEdit = {
+                                        editingPlaceId = place.id
+                                        editorLat = place.lat
+                                        editorLng = place.lng
+                                        showPlaceEditor = true
+                                    },
+                                    onDeleted = { selectedPlaceId = null },
+                                    onClose = { closePanel() },
+                                )
+                            }
+                            else -> shown?.let { MemberCard(person = it, now = now, onClose = { closePanel() }) }
                         }
                     }
                 }
@@ -739,10 +877,11 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     onFamily = { showFamilyPage = true },
                 )
             }
-            AnimatedVisibility(visible = zoomedIn) {
+            AnimatedVisibility(visible = zoomedIn && !placingNewSpot) {
                 ShowEveryoneButton(
                     onClick = {
                         selectedUid = null
+                        selectedPlaceId = null
                         zoomedIn = false
                         fitRequest++
                     },
@@ -776,6 +915,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 },
                 onLeft = {
                     FamilySharingNotifier.clear(context)
+                    PlaceArrivalNotifier.clear(context)
                     showFamilyPage = false
                     onLeft()
                 },
@@ -812,6 +952,25 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                     showGroupRadius = false
                 },
                 onClose = { showGroupRadius = false },
+            )
+        }
+
+        if (showPlaceEditor) {
+            val editing = editingPlaceId?.let { id -> places.firstOrNull { it.id == id } }
+            PlaceEditorDialog(
+                existing = editing,
+                initialLat = editorLat,
+                initialLng = editorLng,
+                onSaved = { savedId ->
+                    showPlaceEditor = false
+                    editingPlaceId = null
+                    selectedUid = null
+                    selectedPlaceId = savedId
+                },
+                onClose = {
+                    showPlaceEditor = false
+                    editingPlaceId = null
+                },
             )
         }
 
@@ -885,6 +1044,9 @@ private fun isGranted(context: Context, permission: String) =
 fun FamilyMap(
     members: List<Member>,
     membersLoaded: Boolean,
+    places: List<FamilyPlace>,
+    selectedPlaceId: String?,
+    placingNewSpot: Boolean,
     colors: Map<String, Int>, // each member's own colour, from PersonColors
     onProjected: (List<MapSpot>) -> Unit, // where each dot sits on screen, after every camera move
     me: Member?,
@@ -899,17 +1061,25 @@ fun FamilyMap(
     locationAsk: Int, // goes up by one each time the sharing pill asks the phone again
     onLocationSettled: (allowed: Boolean) -> Unit, // true when this phone will report a position
     onDotTapped: (String?) -> Unit,
+    onPlaceTapped: (String?) -> Unit,
+    onLongPressPlace: (LatLng) -> Unit,
     people: List<Person>, // everyone including me, for the avatars in a group's bubble
     onGroupPick: (String) -> Unit, // an avatar in the bubble was tapped
     onZoomedIn: () -> Unit, // the camera was sent in on a group, so Show everyone belongs on screen
     onRested: (LatLng) -> Unit, // where the camera stopped, for the group radius window's fallback
+    onCrosshairReaderReady: (() -> LatLng) -> Unit, // exact coordinate under PlaceCrosshairOverlay
     onNotice: (String) -> Unit, // a line for the band across the map, same one the sharing switch uses
     edgeMarkers: @Composable (openGroup: (List<String>) -> Unit) -> Unit, // drawn over the map and under a group's bubble
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentOnDotTapped by rememberUpdatedState(onDotTapped)
+    val currentOnPlaceTapped by rememberUpdatedState(onPlaceTapped)
+    val currentOnLongPressPlace by rememberUpdatedState(onLongPressPlace)
+    val currentPlacingNewSpot by rememberUpdatedState(placingNewSpot)
     val currentOnRested by rememberUpdatedState(onRested)
+    val currentPaddingTop by rememberUpdatedState(paddingTop)
+    val currentPaddingBottom by rememberUpdatedState(paddingBottom)
 
     var hasLocation by remember {
         mutableStateOf(
@@ -1112,26 +1282,53 @@ fun FamilyMap(
                     map = m
                     style = s
                 }
-                // A tap near a dot opens its card; a tap anywhere else closes it.
+                onCrosshairReaderReady {
+                    val viewW = width.toFloat()
+                    val viewH = height.toFloat()
+                    val cy = (currentPaddingTop + (viewH - currentPaddingBottom())) / 2f
+                    m.projection.fromScreenLocation(android.graphics.PointF(viewW / 2f, cy))
+                }
+                // A tap near a dot opens its card; a tap near a place pin opens the place card; empty map closes both.
                 val reach = TAP_REACH_DP * context.resources.displayMetrics.density
                 m.addOnMapClickListener { point ->
+                    if (currentPlacingNewSpot) return@addOnMapClickListener false
                     val at = m.projection.toScreenLocation(point)
                     val hit = m.queryRenderedFeatures(
                         RectF(at.x - reach, at.y - reach, at.x + reach, at.y + reach),
                         "me-dot", "family-dots",
                     ).firstOrNull()
-                    val crowd = hit?.getStringProperty("group")
-                    if (crowd != null) {
-                        currentOnDotTapped(null) // a card that was open makes way
-                        currentOnGroupTapped(crowd.split(","))
-                    } else {
-                        bubbleUids = null
-                        returnBubbleUids = null
-                        returnCamera = null
-                        pendingReturnBubble = null
-                        currentOnDotTapped(hit?.getStringProperty("uid"))
+                    if (hit != null) {
+                        currentOnPlaceTapped(null)
+                        val crowd = hit.getStringProperty("group")
+                        if (crowd != null) {
+                            currentOnDotTapped(null) // a card that was open makes way
+                            currentOnGroupTapped(crowd.split(","))
+                        } else {
+                            bubbleUids = null
+                            returnBubbleUids = null
+                            returnCamera = null
+                            pendingReturnBubble = null
+                            currentOnDotTapped(hit.getStringProperty("uid"))
+                        }
+                        return@addOnMapClickListener true
                     }
-                    hit != null
+                    val placeHit = m.queryRenderedFeatures(
+                        RectF(at.x - reach, at.y - reach, at.x + reach, at.y + reach),
+                        PLACES_PINS_LAYER,
+                    ).firstOrNull()
+                    bubbleUids = null
+                    returnBubbleUids = null
+                    returnCamera = null
+                    pendingReturnBubble = null
+                    currentOnDotTapped(null)
+                    currentOnPlaceTapped(placeHit?.getStringProperty("placeId"))
+                    placeHit != null
+                }
+                m.addOnMapLongClickListener { point ->
+                    if (currentPlacingNewSpot) return@addOnMapLongClickListener false
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    currentOnLongPressPlace(point)
+                    true
                 }
             }
         }
@@ -1277,6 +1474,12 @@ fun FamilyMap(
         showSelectedTrail(context, s, members, me, colors, now, selectedUid, sharing, myPlace())
     }
 
+    // Draw labelled family places and dashed reach-zone rings underneath trails and person dots.
+    LaunchedEffect(style, places, selectedPlaceId) {
+        val s = style ?: return@LaunchedEffect
+        showPlaces(context, s, places, selectedPlaceId)
+    }
+
     // Picking a person flies the camera to them, aimed at the gap between the top card and the
     // member card. Closing the card leaves the camera there; only Show everyone zooms back out to
     // fit everyone (M's change, 2026-09-26, to HANDOFF.md section 4).
@@ -1308,6 +1511,25 @@ fun FamilyMap(
                 700,
             )
         }
+    }
+
+    LaunchedEffect(map, selectedPlaceId) {
+        val m = map ?: return@LaunchedEffect
+        val place = places.find { it.id == selectedPlaceId } ?: return@LaunchedEffect
+        if (m.locationComponent.isLocationComponentActivated) m.locationComponent.cameraMode = CameraMode.NONE
+        m.cancelTransitions()
+        withFrameNanos { }
+        val zoom = maxOf(m.cameraPosition.zoom, STREET_ZOOM)
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(LatLng(place.lat, place.lng))
+                    .zoom(zoom)
+                    .padding(0.0, (paddingTop + tagRoom).toDouble(), 0.0, paddingBottom().toDouble())
+                    .build()
+            ),
+            700,
+        )
     }
 
     // Tapping a group centres on it at the current zoom so the bubble opens without splitting an
@@ -1477,8 +1699,10 @@ private fun showMyLocation(context: Context, map: MapLibreMap, style: Style, hid
         val shouldRecordTrail = !isCached && !ShareService.isRunning
         if (sharingNow && shouldRecordTrail) TrailStore.record(context, location)
         drawMe(context, style, location, sharingNow, hidden(), selected())
+        val enteredRing = !isCached && !ShareService.isRunning &&
+            PlaceArrivalNotifier.shouldSendImmediateOnRingEntry(location)
         val now = SystemClock.elapsedRealtime()
-        if (lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
+        if (enteredRing || lastSent == 0L || now - lastSent >= SEND_EVERY_MS) {
             lastSent = now
             Family.sendLocation(context, location, recordTrail = shouldRecordTrail)
         }
@@ -1553,6 +1777,32 @@ private fun markerImage(
     val id = Markers.id(state, name, selected, you, photo, color, count)
     if (style.getImage(id) == null) style.addImage(id, Markers.draw(context, state, name, selected, you, photo, color, count))
     return id
+}
+
+private fun placeMarkerImage(context: Context, style: Style, place: FamilyPlace, selected: Boolean): String {
+    val id = PlaceMarkers.id(place, selected)
+    if (style.getImage(id) == null) style.addImage(id, PlaceMarkers.draw(context, place, selected))
+    return id
+}
+
+private fun showPlaces(context: Context, style: Style, places: List<FamilyPlace>, selectedPlaceId: String?) {
+    val zoneFeatures = places.filter { it.notify }.map { place ->
+        val ring = Places.circleRing(place.lat, place.lng, place.radiusMeters.toDouble())
+            .map { (lng, lat) -> Point.fromLngLat(lng, lat) }
+        Feature.fromGeometry(Polygon.fromLngLats(listOf(ring))).apply {
+            addStringProperty("color", place.swatch.hex)
+            addBooleanProperty("selected", place.id == selectedPlaceId)
+        }
+    }
+    style.getSourceAs<GeoJsonSource>(PLACES_ZONE_SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(zoneFeatures))
+
+    val pinFeatures = places.map { place ->
+        Feature.fromGeometry(Point.fromLngLat(place.lng, place.lat)).apply {
+            addStringProperty("placeId", place.id)
+            addStringProperty("icon", placeMarkerImage(context, style, place, place.id == selectedPlaceId))
+        }
+    }
+    style.getSourceAs<GeoJsonSource>(PLACES_SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
 }
 
 // My dot: primary while sharing, grey while paused, with a "You" tag above it.
@@ -1705,6 +1955,33 @@ private fun removeRain(style: Style) {
 // Pictures keep their size at every zoom and never hide each other. The selected member's trail
 // sits right underneath the dots so pins and name tags stay legible.
 private fun addFamilyLayers(style: Style) {
+    // Labelled places and their dashed reach-zone rings sit below trails and person dots so family
+    // members remain clearly visible when standing inside a place.
+    style.addSource(GeoJsonSource(PLACES_ZONE_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addLayer(
+        FillLayer(PLACES_ZONE_FILL_LAYER, PLACES_ZONE_SOURCE).withProperties(
+            fillColor(toColor(get("color"))),
+            fillOpacity(switchCase(get("selected"), literal(0.20f), literal(0.11f))),
+        )
+    )
+    style.addLayer(
+        LineLayer(PLACES_ZONE_LINE_LAYER, PLACES_ZONE_SOURCE).withProperties(
+            lineColor(toColor(get("color"))),
+            lineWidth(switchCase(get("selected"), literal(2.4f), literal(1.7f))),
+            lineOpacity(switchCase(get("selected"), literal(0.95f), literal(0.75f))),
+            lineDasharray(arrayOf(4.0f, 3.0f)),
+        )
+    )
+    style.addSource(GeoJsonSource(PLACES_SOURCE, FeatureCollection.fromFeatures(emptyList())))
+    style.addLayer(
+        SymbolLayer(PLACES_PINS_LAYER, PLACES_SOURCE).withProperties(
+            iconImage(get("icon")),
+            iconAnchor(ICON_ANCHOR_CENTER),
+            iconAllowOverlap(true),
+            iconIgnorePlacement(true),
+        )
+    )
+
     // The newest solid run sits on a lineMetrics source so lineGradient can fade old -> recent.
     // Everything else, solid or broken, sits on a standard source, each run carrying its own
     // strength; the "broken" property says which of the two layers draws it.

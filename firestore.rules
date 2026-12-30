@@ -12,6 +12,10 @@ rules_version = '2';
 //   families/{family}/members/{uid}  only members of that family can read it; you can only write your own;
 //                                    its creator may remove anyone; another member may delete it 14 days
 //                                    after its last check-in
+//   families/{family}/places/{placeId}  only members of that family can read or add a place; only the
+//                                    person who made it (including their paired phone) can change or
+//                                    delete it, and remaining members clean it up once its maker leaves
+//                                    or is removed
 //   families/{family}/private/joinCode  the current code, once it has been changed; members read it, the
 //                                    creator writes it. Not on the family itself, which anyone can read:
 //                                    someone removed would read the new code there
@@ -74,6 +78,53 @@ service cloud.firestore {
             && request.resource.data.seenAt == resource.data.seenAt);
     }
 
+    function memberPath(family, uid) {
+      return /databases/$(database)/documents/families/$(family)/members/$(uid);
+    }
+
+    function memberPersonId(family, uid) {
+      return exists(memberPath(family, uid)) && 'personId' in get(memberPath(family, uid)).data
+        ? get(memberPath(family, uid)).data.personId
+        : null;
+    }
+
+    // Maker of a place: the exact phone uid, or another phone linked to the same personId (either
+    // saved on the place itself, or on the maker's current member record if paired afterwards).
+    function isPlaceOwner(family, placeData) {
+      let myPerson = memberPersonId(family, request.auth.uid);
+      return isMember(family) && (
+        request.auth.uid == placeData.createdByUid
+        || (myPerson != null && (
+          ('createdByPersonId' in placeData && placeData.createdByPersonId == myPerson)
+          || memberPersonId(family, placeData.createdByUid) == myPerson
+        ))
+      );
+    }
+
+    // Keeps ownership on the same uid, or hands it to another live phone of the same personId.
+    function sameOwnerOrPairedPartner(family, oldData, newData) {
+      let myPerson = memberPersonId(family, request.auth.uid);
+      return newData.createdByUid == oldData.createdByUid
+        || (myPerson != null && memberPersonId(family, newData.createdByUid) == myPerson);
+    }
+
+    function validPlaceFields(data) {
+      return data.keys().hasOnly([
+          'name', 'lat', 'lng', 'radiusMeters', 'icon', 'color', 'notify',
+          'createdByUid', 'createdByPersonId', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 20
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.radiusMeters is int && data.radiusMeters >= 50 && data.radiusMeters <= 500
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 16
+        && data.color is string && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.notify is bool
+        && data.createdByUid is string
+        && (!('createdByPersonId' in data) || data.createdByPersonId == null || data.createdByPersonId is string)
+        && (!('createdByName' in data) || data.createdByName is string);
+    }
+
     match /families/{family} {
       // "get" is one family by its address. Listing every family is not allowed.
       allow get: if signedIn();
@@ -118,6 +169,27 @@ service cloud.firestore {
               && resource.data.seenAt < request.time - duration.value(14, 'd')
               && isMember(family))
           || isCreator(family));
+      }
+
+      match /places/{placeId} {
+        allow read: if signedIn() && isMember(family);
+        allow create: if signedIn() && isMember(family)
+          && validPlaceFields(request.resource.data)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if signedIn() && isPlaceOwner(family, resource.data)
+          && validPlaceFields(request.resource.data)
+          && sameOwnerOrPairedPartner(family, resource.data, request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if signedIn() && (
+          isPlaceOwner(family, resource.data)
+          || ((isMember(family) || isCreator(family))
+              && !existsAfter(/databases/$(database)/documents/families/$(family)/members/$(resource.data.createdByUid)))
+          || (isCreator(family)
+              && !existsAfter(/databases/$(database)/documents/families/$(family)))
+        );
       }
 
       match /private/joinCode {

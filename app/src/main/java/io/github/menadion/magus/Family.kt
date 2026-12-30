@@ -305,6 +305,7 @@ object Family {
             .apply()
         saveJoinCode(context, null)
         JoinNotices.forget(context)
+        PlaceArrivalNotifier.clear(context)
         TrailStore.clear(context)
         sharingState = true
         sharingLoaded = true
@@ -582,9 +583,14 @@ object Family {
         val address = savedCode(context) ?: error(context.getString(R.string.not_in_family))
         val uid = myId()
         val members = db.collection("families").document(address).collection("members")
+        val memberDocs = if (removing == null) emptyList() else members.get(Source.SERVER).await().documents
         val gone = if (removing == null) emptyList() else removalOf(
-            removing, members.get(Source.SERVER).await().documents.map { it.id to it.getString("personId") }, uid,
+            removing, memberDocs.map { it.id to it.getString("personId") }, uid,
         )
+        val remainingPersonIds = if (removing == null) emptySet() else memberDocs
+            .filter { it.id !in gone }
+            .mapNotNull { it.getString("personId") }
+            .toSet()
         repeat(5) {
             val code = randomCode()
             val done = db.runTransaction { change ->
@@ -600,6 +606,9 @@ object Family {
                 true
             }.await()
             if (done) {
+                if (gone.isNotEmpty()) {
+                    runCatching { Places.onRemovedMembers(address, gone, remainingPersonIds) }
+                }
                 saveJoinCode(context, code)
                 return code
             }
@@ -628,11 +637,21 @@ object Family {
             val uid = myId()
             val family = db.collection("families").document(code)
             val isCreator = family.get().await().getString("createdBy") == uid
-            val others = if (isCreator) family.collection("members").get().await().documents.filter { it.id != uid } else emptyList()
+            val allDocs = family.collection("members").get().await().documents
+            val others = allDocs.filter { it.id != uid }
             val next = heir(others.map { it.id to it.getTimestamp("updatedAt")?.toDate()?.time })
             // Read before my record goes, since only a member can.
             val current = if (isCreator && others.isEmpty())
                 runCatching { joinCodeRef(code).get().await().getString("code") }.getOrNull() else null
+            // Clean up or hand over my place pins before my member record disappears (5A / 6A).
+            runCatching {
+                Places.onLeavingFamily(
+                    code = code,
+                    myUid = uid,
+                    remainingMembers = others.map { it.id to it.getString("personId") },
+                    deletingWholeFamily = isCreator && others.isEmpty(),
+                )
+            }
             // A location already on its way has to land before the record goes, or it makes a new one.
             db.waitForPendingWrites().await()
             currentCoroutineContext().ensureActive() // given up on while reading the code above
@@ -820,6 +839,7 @@ object Family {
                     val myUid = FirebaseAuth.getInstance().currentUser?.uid
                     if (members.none { it.uid == myUid }) checkStillIn(context)
                     JoinNotices.onMembers(context, members, myUid)
+                    PlaceArrivalNotifier.onMembers(context, members, fromServer = true)
                     keepName(context, members, myUid)
                     present = code to members.map { it.uid to it.updatedAtMillis }
                     handOnIfOrphaned()
