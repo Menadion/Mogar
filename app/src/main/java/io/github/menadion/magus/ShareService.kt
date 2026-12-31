@@ -127,6 +127,8 @@ class ShareService : Service() {
             client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
                 .addOnSuccessListener { location ->
                     location?.let {
+                        // The updates asked for above may have sent one while this was on its way.
+                        if (lastUploadElapsed != 0L) return@let
                         lastUploadElapsed = SystemClock.elapsedRealtime()
                         Family.sendLocation(this, it)
                     }
