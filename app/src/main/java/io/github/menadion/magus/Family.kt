@@ -493,7 +493,7 @@ object Family {
         cachePhoto(context, bytes)
     }
 
-    // My own dot is drawn outside Compose, so it reads the picture from here.
+    // This phone's own copy of my picture, for when my record is not there to read it from.
     fun savedPhoto(context: Context): ByteArray? =
         prefs(context).getString("photo", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
 
