@@ -1,8 +1,13 @@
 package io.github.menadion.magus
 
 import android.app.Activity
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.res.booleanResource
@@ -10,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,11 +55,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.google.firebase.FirebaseException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -71,9 +81,13 @@ fun SetupScreen(onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
 
-    // Saveable, so rotating the phone mid-setup keeps what was typed.
+    // Saveable, so rotating the phone mid-setup keeps what was typed or picked.
+    val startPhoto = remember { Family.savedPhoto(context) }
+    val startPhotoKey = remember { Photos.key(startPhoto) }
     var name by rememberSaveable { mutableStateOf(Family.savedName(context) ?: "") }
     var phone by rememberSaveable { mutableStateOf(Phone.digits(Family.savedPhone(context))) }
+    var photo by rememberSaveable { mutableStateOf(startPhoto) }
+    var cropUri by rememberSaveable { mutableStateOf<String?>(null) }
     var familyName by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var pairCode by rememberSaveable { mutableStateOf("") }
@@ -81,15 +95,22 @@ fun SetupScreen(onDone: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
 
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            problem = null
+            cropUri = uri.toString()
+        }
+    }
+
     // Setup is the root screen, so back has nowhere to step to: it closes the app, and what was typed
-    // goes with it. When there is something to lose, ask first (M, 2026-11-23). The name and phone
-    // start prefilled from what the phone remembers, so only a change to them counts as typing.
+    // goes with it. When there is something to lose, ask first (M, 2026-11-23). The name, phone and
+    // picture start prefilled from what the phone remembers, so only a change counts as editing.
     val startName = remember { name }
     val startPhone = remember { phone }
     val typedSomething = familyName.isNotBlank() || code.isNotEmpty() || pairCode.isNotEmpty() ||
-        name != startName || phone != startPhone
+        name != startName || phone != startPhone || Photos.key(photo) != startPhotoKey
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = typedSomething && !busy) { confirmLeave = true }
+    BackHandler(enabled = typedSomething && !busy && cropUri == null) { confirmLeave = true }
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
@@ -137,139 +158,222 @@ fun SetupScreen(onDone: () -> Unit) {
         problem?.let { Text(it, color = colors.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
-        Column(
-            modifier = Modifier
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, top = 40.dp, end = 24.dp, bottom = 28.dp),
-        ) {
-            Box(
-                modifier = Modifier.size(56.dp).background(colors.primaryContainer, MaterialTheme.shapes.small),
-                contentAlignment = Alignment.Center,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
+            Column(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, top = 40.dp, end = 24.dp, bottom = 28.dp),
             ) {
-                Icon(Icons.Default.LocationOn, contentDescription = null, tint = colors.primary, modifier = Modifier.size(30.dp))
-            }
-            Text(stringResource(R.string.welcome), style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(top = 16.dp))
-            Text(
-                stringResource(R.string.welcome_subtitle),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = MaterialTheme.typography.bodyLarge.fontWeight),
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = Family.capMemberName(name, it) },
-                label = { Text(stringResource(R.string.your_name)) },
-                supportingText = { Text(stringResource(R.string.shown_above_dot)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                modifier = Modifier.fillMaxWidth().padding(top = 28.dp),
-            )
-
-            // Optional. "+63" is fixed; the person types the ten digits after it (see Phone).
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = Phone.clean(it) },
-                label = { Text(stringResource(R.string.phone_number)) },
-                prefix = { Text(Phone.PREFIX + " ") },
-                supportingText = { Text(stringResource(if (Phone.complete(phone)) R.string.phone_optional else R.string.phone_ten_digits)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
-
-            Text(stringResource(R.string.your_family), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 20.dp))
-
-            Column(modifier = Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ChoiceCard(
-                    title = stringResource(R.string.start_family),
-                    subtitle = stringResource(R.string.start_family_subtitle),
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    selected = mode == SetupMode.START,
-                    onSelect = { mode = SetupMode.START; problem = null },
+                Box(
+                    modifier = Modifier.size(56.dp).background(colors.primaryContainer, MaterialTheme.shapes.small),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    OutlinedTextField(
-                        value = familyName,
-                        onValueChange = { familyName = Family.capFamilyName(familyName, it) },
-                        label = { Text(stringResource(R.string.family_name)) },
-                        prefix = if (booleanResource(R.bool.family_word_first)) { { Text(stringResource(R.string.family) + " ") } } else null,
-                        suffix = if (booleanResource(R.bool.family_word_first)) null else { { Text(stringResource(R.string.family)) } },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    problemLine()
-                    Button(
-                        onClick = { attempt { Family.create(context, name.trim(), familyName.trim(), Phone.store(phone)) } },
-                        enabled = !busy && name.isNotBlank() && familyName.isNotBlank() && Phone.complete(phone),
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) { Text(stringResource(R.string.create_family), style = MaterialTheme.typography.titleSmall) }
+                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = colors.primary, modifier = Modifier.size(30.dp))
                 }
-                ChoiceCard(
-                    title = stringResource(R.string.join_family),
-                    subtitle = stringResource(R.string.join_family_subtitle),
-                    icon = { Icon(Icons.Default.Person, contentDescription = null) },
-                    selected = mode == SetupMode.JOIN,
-                    onSelect = { mode = SetupMode.JOIN; problem = null },
-                ) {
-                    OutlinedTextField(
-                        value = code,
-                        onValueChange = { code = Family.cleanCode(it) },
-                        label = { Text(stringResource(R.string.family_code)) },
-                        supportingText = { Text(stringResource(R.string.pairing_code_hint)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    problemLine()
-                    Button(
-                        onClick = {
-                            attempt {
-                                val given = Family.join(context, name.trim(), code, Phone.store(phone))
-                                if (given != name.trim()) joinedAs = given
+                Text(stringResource(R.string.welcome), style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(top = 16.dp))
+                Text(
+                    stringResource(R.string.welcome_subtitle),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = MaterialTheme.typography.bodyLarge.fontWeight),
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+
+                // Pairing always uses the main phone's picture, name and number, so hide all three
+                // while the pairing card is picked (M, 2027-01-01, 4A).
+                AnimatedVisibility(visible = mode != SetupMode.PAIR) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        enabled = !busy,
+                                        onClickLabel = stringResource(if (photo == null) R.string.add_picture else R.string.change_picture),
+                                    ) {
+                                        pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                    .semantics { role = Role.Button },
+                            ) {
+                                Avatar(
+                                    state = Markers.State.YOU,
+                                    letter = name.trim().take(1).uppercase(),
+                                    size = 56.dp,
+                                    photo = photo,
+                                    you = true,
+                                )
                             }
-                        },
-                        enabled = !busy && name.isNotBlank() && code.length == 6 && Phone.complete(phone),
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) { Text(stringResource(R.string.join_family_button), style = MaterialTheme.typography.titleSmall) }
-                }
-                ChoiceCard(
-                    title = stringResource(R.string.have_pairing_code),
-                    subtitle = stringResource(R.string.have_pairing_code_subtitle),
-                    icon = { Icon(Icons.Default.Share, contentDescription = null) },
-                    selected = mode == SetupMode.PAIR,
-                    onSelect = { mode = SetupMode.PAIR; problem = null },
-                ) {
-                    OutlinedTextField(
-                        value = pairCode,
-                        onValueChange = { pairCode = Family.cleanCode(it) },
-                        label = { Text(stringResource(R.string.pairing_code)) },
-                        supportingText = { Text(stringResource(R.string.pairing_code_hint)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    problemLine()
-                    Button(
-                        onClick = { attempt { Family.redeemPairCode(context, pairCode) } },
-                        enabled = !busy && pairCode.length == 6,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) { Text(stringResource(R.string.pair_device), style = MaterialTheme.typography.titleSmall) }
-                }
-            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.your_picture), style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    stringResource(R.string.phone_optional),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            if (photo == null) {
+                                FilledTonalButton(
+                                    onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = !busy,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(stringResource(R.string.add_picture), textAlign = TextAlign.Center) }
+                            }
+                        }
+                        if (photo != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) { Text(stringResource(R.string.change_picture), textAlign = TextAlign.Center) }
+                                TextButton(
+                                    onClick = { photo = null },
+                                    enabled = !busy,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(stringResource(R.string.remove_picture), color = colors.error) }
+                            }
+                        }
 
-            if (busy) Text(stringResource(R.string.working), modifier = Modifier.padding(top = 16.dp), color = colors.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = Family.capMemberName(name, it) },
+                            label = { Text(stringResource(R.string.your_name)) },
+                            supportingText = { Text(stringResource(R.string.shown_above_dot)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                        )
+
+                        // Optional. "+63" is fixed; the person types the ten digits after it (see Phone).
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = Phone.clean(it) },
+                            label = { Text(stringResource(R.string.phone_number)) },
+                            prefix = { Text(Phone.PREFIX + " ") },
+                            supportingText = { Text(stringResource(if (Phone.complete(phone)) R.string.phone_optional else R.string.phone_ten_digits)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
+                }
+
+                Text(stringResource(R.string.your_family), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 20.dp))
+
+                Column(modifier = Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ChoiceCard(
+                        title = stringResource(R.string.start_family),
+                        subtitle = stringResource(R.string.start_family_subtitle),
+                        icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        selected = mode == SetupMode.START,
+                        onSelect = { mode = SetupMode.START; problem = null },
+                    ) {
+                        OutlinedTextField(
+                            value = familyName,
+                            onValueChange = { familyName = Family.capFamilyName(familyName, it) },
+                            label = { Text(stringResource(R.string.family_name)) },
+                            prefix = if (booleanResource(R.bool.family_word_first)) { { Text(stringResource(R.string.family) + " ") } } else null,
+                            suffix = if (booleanResource(R.bool.family_word_first)) null else { { Text(stringResource(R.string.family)) } },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        problemLine()
+                        Button(
+                            onClick = { attempt { Family.create(context, name.trim(), familyName.trim(), Phone.store(phone), photo) } },
+                            enabled = !busy && name.isNotBlank() && familyName.isNotBlank() && Phone.complete(phone),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) { Text(stringResource(R.string.create_family), style = MaterialTheme.typography.titleSmall) }
+                    }
+                    ChoiceCard(
+                        title = stringResource(R.string.join_family),
+                        subtitle = stringResource(R.string.join_family_subtitle),
+                        icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        selected = mode == SetupMode.JOIN,
+                        onSelect = { mode = SetupMode.JOIN; problem = null },
+                    ) {
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = { code = Family.cleanCode(it) },
+                            label = { Text(stringResource(R.string.family_code)) },
+                            supportingText = { Text(stringResource(R.string.pairing_code_hint)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        problemLine()
+                        Button(
+                            onClick = {
+                                attempt {
+                                    val given = Family.join(context, name.trim(), code, Phone.store(phone), photo)
+                                    if (given != name.trim()) joinedAs = given
+                                }
+                            },
+                            enabled = !busy && name.isNotBlank() && code.length == 6 && Phone.complete(phone),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) { Text(stringResource(R.string.join_family_button), style = MaterialTheme.typography.titleSmall) }
+                    }
+                    ChoiceCard(
+                        title = stringResource(R.string.have_pairing_code),
+                        subtitle = stringResource(R.string.have_pairing_code_subtitle),
+                        icon = { Icon(Icons.Default.Share, contentDescription = null) },
+                        selected = mode == SetupMode.PAIR,
+                        onSelect = { mode = SetupMode.PAIR; problem = null },
+                    ) {
+                        OutlinedTextField(
+                            value = pairCode,
+                            onValueChange = { pairCode = Family.cleanCode(it) },
+                            label = { Text(stringResource(R.string.pairing_code)) },
+                            supportingText = { Text(stringResource(R.string.pairing_code_hint)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        problemLine()
+                        Button(
+                            onClick = { attempt { Family.redeemPairCode(context, pairCode) } },
+                            enabled = !busy && pairCode.length == 6,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) { Text(stringResource(R.string.pair_device), style = MaterialTheme.typography.titleSmall) }
+                    }
+                }
+
+                if (busy) Text(stringResource(R.string.working), modifier = Modifier.padding(top = 16.dp), color = colors.onSurfaceVariant)
+            }
+        }
+
+        cropUri?.let { raw ->
+            PhotoCropScreen(
+                uri = Uri.parse(raw),
+                onCancel = { cropUri = null },
+                onSave = { bytes ->
+                    photo = bytes
+                    cropUri = null
+                    problem = null
+                },
+                onError = { msg ->
+                    cropUri = null
+                    problem = msg
+                },
+            )
         }
     }
 }

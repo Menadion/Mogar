@@ -26,8 +26,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,6 +104,7 @@ fun FamilyPage(
     // Any save here sets busy; only a picture on its way may say "Uploading".
     var uploading by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var cropUri by rememberSaveable { mutableStateOf<String?>(null) }
     // The pairing state is saveable: a code on screen is what the other phone is typing, so a rotation
     // must not lose it. generatePairCode runs on the button tap, so a restored dialog never mints a second.
     var pairStep by rememberSaveable { mutableStateOf<PairStep?>(null) }
@@ -131,22 +134,16 @@ fun FamilyPage(
         }
     }
 
-    // Android's own picker: no gallery permission needed. The photo is shrunk before it is sent.
+    // Android's own picker: no gallery permission needed. Opens the framing step before uploading.
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            attempt {
-                uploading = true
-                try {
-                    val bytes = withContext(Dispatchers.IO) { Photos.shrink(context, uri) }
-                    Family.setPhoto(context, bytes)
-                } finally {
-                    uploading = false
-                }
-            }
+            problem = null
+            cropUri = uri.toString()
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.surface) {
         Column(
             modifier = Modifier
                 .statusBarsPadding()
@@ -285,6 +282,29 @@ fun FamilyPage(
                 }
                 problem?.let { Text(it, color = colors.error, modifier = Modifier.padding(horizontal = 8.dp)) }
             }
+        }
+        }
+
+        cropUri?.let { raw ->
+            PhotoCropScreen(
+                uri = Uri.parse(raw),
+                onCancel = { cropUri = null },
+                onSave = { bytes ->
+                    cropUri = null
+                    attempt {
+                        uploading = true
+                        try {
+                            Family.setPhoto(context, bytes)
+                        } finally {
+                            uploading = false
+                        }
+                    }
+                },
+                onError = { msg ->
+                    cropUri = null
+                    problem = msg
+                },
+            )
         }
     }
 

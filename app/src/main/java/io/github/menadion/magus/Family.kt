@@ -380,7 +380,13 @@ object Family {
     }
 
     // Makes a new family with a fresh code, adds me to it, and returns the code.
-    suspend fun create(context: Context, name: String, familyName: String, phone: String? = null): String {
+    suspend fun create(
+        context: Context,
+        name: String,
+        familyName: String,
+        phone: String? = null,
+        photo: ByteArray? = savedPhoto(context),
+    ): String {
         if (isNameTaken(name, emptyList(), context.getString(R.string.you))) {
             error(context.getString(R.string.name_already_taken))
         }
@@ -394,8 +400,9 @@ object Family {
                         change.set(family, mapOf("name" to familyName, "createdBy" to uid, "createdAt" to FieldValue.serverTimestamp()))
                     }
                 }
-                writeNow { it.stampSet(family.collection("members").document(uid), memberFields(context, name, phone), merge = false) }
+                writeNow { it.stampSet(family.collection("members").document(uid), memberFields(name, phone, photo), merge = false) }
                 save(context, name, code, familyName, phone)
+                cachePhoto(context, photo)
                 return code
             }
         }
@@ -409,7 +416,13 @@ object Family {
     // 2026-12-26): a phone that was reinstalled is a new member to the family, and its old record holds
     // the name for up to 14 days. Only members can read the names, so the record goes in first.
     // Returns the name they got.
-    suspend fun join(context: Context, name: String, typedCode: String, phone: String? = null): String {
+    suspend fun join(
+        context: Context,
+        name: String,
+        typedCode: String,
+        phone: String? = null,
+        photo: ByteArray? = savedPhoto(context),
+    ): String {
         val reserved = context.getString(R.string.you)
         if (isNameTaken(name, emptyList(), reserved)) {
             error(context.getString(R.string.name_already_taken))
@@ -424,7 +437,7 @@ object Family {
         val memberRef = family.collection("members").document(uid)
         val proof = if (changedTo != null) mapOf("joinCode" to typed) else emptyMap()
         try {
-            writeNow { it.stampSet(memberRef, memberFields(context, name, phone) + proof) }
+            writeNow { it.stampSet(memberRef, memberFields(name, phone, photo) + proof) }
         } catch (e: FirebaseFirestoreException) {
             if (!e.refused) throw e
             error(context.getString(R.string.code_changed, typed))
@@ -439,17 +452,18 @@ object Family {
             throw e
         }
         save(context, joinedAs, code, found.getString("name"), phone, joinCode = if (changedTo != null) typed else null)
+        cachePhoto(context, photo)
         return joinedAs
     }
 
     private val FirebaseFirestoreException.refused get() = code == FirebaseFirestoreException.Code.PERMISSION_DENIED
 
-    // A new member's record: the number only when one was typed, and the picture this phone kept
-    // from before, so leaving and rejoining doesn't lose it (M's call, 2026-09-26).
-    private fun memberFields(context: Context, name: String, phone: String?): Map<String, Any> =
+    // A new member's record: the number and picture only when provided. Pre-filled from what this
+    // phone kept from before, so leaving and rejoining doesn't lose them (M's call, 2026-09-26).
+    private fun memberFields(name: String, phone: String?, photo: ByteArray?): Map<String, Any> =
         mutableMapOf<String, Any>("name" to name, "sharing" to true, "joinedAt" to FieldValue.serverTimestamp()).apply {
             if (phone != null) put("phone", phone)
-            savedPhoto(context)?.let { put("photo", Blob.fromBytes(it)) }
+            if (photo != null) put("photo", Blob.fromBytes(photo))
         }
 
     // Sets or removes my phone number, for the family's cards and this phone's own card.

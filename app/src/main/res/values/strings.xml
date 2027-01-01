@@ -198,6 +198,12 @@
     <string name="members_count">Members (%1$d)</string>
     <string name="shown_above_dot">Shown above your dot on the map</string>
     <string name="change_name">Change name</string>
+    <string name="your_picture">Your picture</string>
+    <string name="add_picture">Add picture</string>
+    <string name="crop_picture_title">Crop picture</string>
+    <string name="crop_reset">Reset</string>
+    <string name="crop_hint">Drag or pinch to fit the circle</string>
+    <string name="crop_zoom">Zoom</string>
     <string name="change_picture">Change picture</string>
     <string name="uploading_picture">Uploading…</string>
     <string name="remove_picture">Remove picture</string>
