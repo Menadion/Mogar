@@ -191,7 +191,8 @@ fun FamilyPage(
                 // The list box is a fixed share of the screen, so You and Leave sit in the same place
                 // whether the family has one member or ten; past about four people it scrolls inside.
                 val listMax = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
-                Group(if (people.size == 1) stringResource(R.string.members) else stringResource(R.string.members_count, people.size)) {
+                val memberCount = groupPeople(people, now).size
+                Group(if (memberCount == 1) stringResource(R.string.members) else stringResource(R.string.members_count, memberCount)) {
                     LazyColumn(
                         modifier = Modifier.height(listMax),
                         contentPadding = PaddingValues(8.dp),

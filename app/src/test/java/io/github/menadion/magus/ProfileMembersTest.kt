@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 // profileMembers (People.kt) folds a paired person's phones into one entry. The anchor (earliest
 // pairedAt, null first) keeps the name; the position comes from the phone that stands: sharing
@@ -120,5 +121,43 @@ class ProfileMembersTest {
         val stood = profileMembers(listOf(anchor, second), myPersonId = null, now).single()
         assertEquals(anchor.lat, stood.lat)
         assertTrue(stood.sharing)
+    }
+
+    @Test fun groupPeopleMergesOtherMemberAndListsBothPhones() {
+        val anchor = Person(phone("a", person = "p", sharing = false, battery = 90, seenAgoMin = 120), isYou = false)
+        val second = Person(phone("bb", person = "p", pairedAt = 10, sharing = true, battery = 45, seenAgoMin = 1), isYou = false)
+        val group = groupPeople(listOf(second, anchor), now).single()
+        assertEquals("a", group.anchor.uid)
+        assertEquals("name-a", group.anchor.name)
+        assertTrue(group.anchor.member.sharing)
+        assertEquals(45, group.anchor.member.battery)
+        assertEquals(listOf("a", "bb"), group.children.map { it.uid })
+    }
+
+    @Test fun groupPeopleKeepsYouAsAnchorOnYourPairedPhones() {
+        val main = Person(phone("a", person = "me", pairedAt = null, battery = 80), isYou = false)
+        val you = Person(phone("bb", person = "me", pairedAt = 10, battery = 50), isYou = true, youLabel = "You")
+        val group = groupPeople(listOf(main, you), now).single()
+        assertEquals("bb", group.anchor.uid)
+        assertTrue(group.anchor.isYou)
+        assertEquals(listOf("bb", "a"), group.children.map { it.uid })
+    }
+
+    @Test fun groupPeopleLeavesUnpairedPersonWithoutChildren() {
+        val solo = Person(phone("solo", person = null), isYou = false)
+        val group = groupPeople(listOf(solo), now).single()
+        assertEquals("solo", group.anchor.uid)
+        assertEquals(emptyList<Person>(), group.children)
+    }
+
+    @Test fun pairCodeExpiryWindowAndRulesMatch() {
+        val minute = 60_000L
+        assertTrue(Family.isPairCodeExpired(null, now))
+        assertFalse(Family.isPairCodeExpired(now - (9 * minute + 59_000L), now))
+        assertFalse(Family.isPairCodeExpired(now - 10 * minute, now))
+        assertTrue(Family.isPairCodeExpired(now - 10 * minute - 1, now))
+        assertFalse(Family.isPairCodeExpired(now + 30_000L, now))
+        val rules = File("../firestore.rules").readText()
+        assertTrue(rules.contains("duration.value(${Family.PAIR_CODE_EXPIRY_MINUTES}, 'm')"))
     }
 }

@@ -885,6 +885,14 @@ object Family {
         }
     }
 
+    // Unused pairing codes expire after 10 minutes (M's call, 2027-01-01). Keep in step with
+    // firestore.rules, which enforces the real window by the server's clock.
+    const val PAIR_CODE_EXPIRY_MINUTES = 10L
+    const val PAIR_CODE_EXPIRY_MS = PAIR_CODE_EXPIRY_MINUTES * 60_000L
+
+    fun isPairCodeExpired(createdAtMillis: Long?, nowMillis: Long): Boolean =
+        createdAtMillis == null || nowMillis - createdAtMillis > PAIR_CODE_EXPIRY_MS
+
     // Generates a one-time code that links another phone to this one's person. Replaces any code
     // this phone already issued, so only one of its codes is ever live. If this phone has no
     // personId yet (it has never been paired before), mints a fresh one -- not this phone's own
@@ -941,6 +949,10 @@ object Family {
         val myFamilyCode = savedCode(context)
         if (myFamilyCode != null && myFamilyCode != familyCode) error(context.getString(R.string.pair_code_other_family))
         if (snapshot.get("consumedAt") != null) error(context.getString(R.string.pair_code_used))
+        val createdAtMillis = snapshot.getTimestamp("createdAt")?.toDate()?.time
+        if (isPairCodeExpired(createdAtMillis, System.currentTimeMillis())) {
+            error(context.getString(R.string.pair_code_invalid))
+        }
         val claim = mapOf("consumedAt" to FieldValue.serverTimestamp(), "consumedByUid" to uid)
         val memberRef = db.collection("families").document(familyCode).collection("members").document(uid)
         if (myFamilyCode == null) {
@@ -973,7 +985,8 @@ object Family {
                 }
             } catch (e: FirebaseFirestoreException) {
                 if (!e.refused) throw e
-                error(context.getString(R.string.pair_code_used))
+                val used = runCatching { ref.get(Source.SERVER).await().get("consumedAt") != null }.getOrDefault(false)
+                error(context.getString(if (used) R.string.pair_code_used else R.string.pair_code_invalid))
             }
         }
         cachePairing(context, personId, child = true)

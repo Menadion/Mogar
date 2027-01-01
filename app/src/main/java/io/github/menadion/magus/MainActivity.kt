@@ -441,6 +441,8 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
     // family record of mine may not exist yet, so me is null then. It reads the picture
     // from this phone's own copy, which is what my dot on the map already did — without it, the
     // profile page lost my picture whenever my location was off (M's question, 2026-10-11).
+    val myPartner = members.filter { me?.personId != null && it.personId == me?.personId }
+        .minByOrNull { it.pairedAtMillis ?: -1L }
     val meNow = (me ?: Member(
         uid = myUid ?: "me",
         name = Family.savedName(context) ?: context.getString(R.string.you),
@@ -451,14 +453,22 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
         sharing = sharing,
         photo = Family.savedPhoto(context),
         phone = Family.savedPhone(context),
-    )).copy(sharing = sharing)
+    )).let { mine ->
+        mine.copy(
+            sharing = sharing,
+            photo = mine.photo ?: myPartner?.photo,
+            phone = mine.phone ?: myPartner?.phone,
+        )
+    }
     val personColors = PersonColors.assign(members.map { it.uid } + listOfNotNull(myUid))
-    val people = listOf(Person(meNow, isYou = true, youLabel = context.getString(R.string.you))) +
+    val youPerson = Person(meNow, isYou = true, youLabel = context.getString(R.string.you))
+    val people = listOf(youPerson) +
         members.sortedBy { it.name.lowercase() }.map { Person(it, isYou = false, color = personColors.getValue(it.uid)) }
 
-    // The map and the edge markers draw one dot per profile, not one per phone (see profileMembers).
+    // The map, edge markers and bottom strip draw one entry per person, not one per phone (see profileMembers).
     val shown = profileMembers(members, me?.personId, now)
-    val shownPeople = shown.map { Person(it, isYou = false, color = personColors.getValue(it.uid)) }
+    val shownPeople = shown.sortedBy { it.name.lowercase() }.map { Person(it, isYou = false, color = personColors.getValue(it.uid)) }
+    val mergedPeople = listOf(youPerson) + shownPeople
 
     // Where each member's dot sits on screen, and the screen's size, for the edge markers.
     // Held as State, not read here, so a camera frame redraws the edge markers and not this whole screen.
@@ -623,7 +633,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
             onLongPressPlace = { point ->
                 openNewPlaceEditor(point)
             },
-            people = people,
+            people = mergedPeople,
             onGroupPick = {
                 showList = false
                 selectedPlaceId = null
@@ -690,7 +700,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 FamilyRow(
-                    people = people,
+                    people = mergedPeople,
                     now = now,
                     scroll = familyRowScroll,
                     onPick = {
@@ -812,7 +822,7 @@ fun FamilyScreen(code: String, onLeft: () -> Unit) {
                 FamilyStrip(
                     code = code,
                     familyName = familyName,
-                    memberCount = members.size + 1,
+                    memberCount = mergedPeople.size,
                     sharing = sharing,
                     onToggle = { setPill(!sharing) },
                     needsAttention = Updates.newer != null || !KeepRunning.allDone,

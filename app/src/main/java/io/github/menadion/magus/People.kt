@@ -80,56 +80,72 @@ data class Person(
     }
 }
 
-// One profile's phones together: the anchor (lowest pairedAt, or none -- rank 0, shows name and
-// photo) and whichever others share its personId, in pairing order. If the anchor unpairs, the
-// next-lowest reshuffles into its place automatically; nothing has to notice.
-data class PersonGroup(val anchor: Person, val children: List<Person>)
+// One profile's phones together: the anchor carries the profile's identity (name, photo, number)
+// and the position, trail, battery and sharing state of whichever phone the map dot follows
+// (standMember). When this profile is mine, "You" stays as the anchor even if this phone paired in
+// second. phones holds every phone in pairing order when there are two or more; children returns it
+// for the expandable list rows (and is empty for an unpaired person).
+data class PersonGroup(val anchor: Person, val phones: List<Person>) {
+    val children: List<Person> get() = if (phones.size > 1) phones else emptyList()
+}
 
-fun groupPeople(people: List<Person>): List<PersonGroup> {
+fun groupPeople(people: List<Person>, now: Long = 0L): List<PersonGroup> {
     val seen = mutableSetOf<String>()
     val result = mutableListOf<PersonGroup>()
     for (person in people) {
         val pid = person.member.personId
         if (pid == null) {
-            result += PersonGroup(person, emptyList())
+            result += PersonGroup(person, listOf(person))
         } else if (seen.add(pid)) {
-            val members = people.filter { it.member.personId == pid }.sortedBy { it.member.pairedAtMillis ?: -1L }
-            result += PersonGroup(members.first(), members.drop(1))
+            val raw = people.filter { it.member.personId == pid }
+            if (raw.any { it.isYou }) {
+                val ordered = raw.sortedWith(compareBy({ !it.isYou }, { it.member.pairedAtMillis ?: -1L }))
+                result += PersonGroup(ordered.first(), ordered)
+            } else {
+                val ordered = raw.sortedBy { it.member.pairedAtMillis ?: -1L }
+                val merged = standMember(ordered.map { it.member }, now)
+                result += PersonGroup(ordered.first().copy(member = merged), ordered)
+            }
         }
     }
     return result
 }
 
-// One entry per profile for the map: the anchor's identity (uid, name, photo, number) carrying the
+// One entry for a paired profile: the anchor's identity (uid, name, photo, number) carrying the
 // position, trail, battery and sharing state of whichever of that profile's phones the dot follows. M's rule
 // (2026-10-26): a phone with location on beats one with it off, then higher battery wins among those
 // that are on. Only phones still reporting take part in the battery rule: one gone quiet has a full
 // battery and an old position, and hid the phone that was out with them (fixed 2026-12-26). With none
-// reporting, the one seen most recently stands in, a quiet one ahead of a paused one. An
-// unpaired member passes through untouched. Phones sharing myPersonId are me on my other phone: my own
-// dot already stands for me, so they are left out rather than drawn as someone else.
+// reporting, the one seen most recently stands in, a quiet one ahead of a paused one.
+internal fun standMember(phones: List<Member>, now: Long): Member {
+    val ordered = phones.sortedBy { it.pairedAtMillis ?: -1L }
+    val anchor = ordered.first()
+    val placed = ordered.filter { it.lat != null && it.lng != null }
+    val stand = placed.filter { it.dotState(now) == "active" }.maxByOrNull { it.battery ?: -1 }
+        ?: placed.filter { it.sharing }.maxByOrNull { it.updatedAtMillis ?: -1L }
+        ?: placed.maxByOrNull { it.updatedAtMillis ?: -1L }
+        ?: return anchor
+    return anchor.copy(
+        lat = stand.lat,
+        lng = stand.lng,
+        battery = stand.battery,
+        updatedAtMillis = stand.updatedAtMillis,
+        sharing = stand.sharing,
+        sharingLabel = stand.sharingLabel,
+        trail = stand.trail,
+    )
+}
+
+// One entry per profile for the map and bottom strip. An unpaired member passes through untouched.
+// Phones sharing myPersonId are me on my other phone: my own dot already stands for me, so they are
+// left out rather than drawn as someone else.
 fun profileMembers(members: List<Member>, myPersonId: String?, now: Long): List<Member> {
     val others = if (myPersonId == null) members else members.filter { it.personId != myPersonId }
     val seen = mutableSetOf<String>()
     return others.mapNotNull { member ->
         val pid = member.personId ?: return@mapNotNull member
         if (!seen.add(pid)) return@mapNotNull null
-        val phones = others.filter { it.personId == pid }.sortedBy { it.pairedAtMillis ?: -1L }
-        val anchor = phones.first()
-        val placed = phones.filter { it.lat != null && it.lng != null }
-        val stand = placed.filter { it.dotState(now) == "active" }.maxByOrNull { it.battery ?: -1 }
-            ?: placed.filter { it.sharing }.maxByOrNull { it.updatedAtMillis ?: -1L }
-            ?: placed.maxByOrNull { it.updatedAtMillis ?: -1L }
-            ?: return@mapNotNull anchor
-        anchor.copy(
-            lat = stand.lat,
-            lng = stand.lng,
-            battery = stand.battery,
-            updatedAtMillis = stand.updatedAtMillis,
-            sharing = stand.sharing,
-            sharingLabel = stand.sharingLabel,
-            trail = stand.trail,
-        )
+        standMember(others.filter { it.personId == pid }, now)
     }
 }
 

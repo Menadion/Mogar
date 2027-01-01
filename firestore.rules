@@ -220,8 +220,10 @@ service cloud.firestore {
 
     // A pairing code: minted by a phone already in a family, read by the phone redeeming it (which
     // may not be a member of anything yet, so this only needs signedIn, not isMember). It can only
-    // be created by a member of the family it names, and can only move from unconsumed to consumed
-    // once -- a second redemption attempt sees resource.data.consumedAt already set and is refused.
+    // be created by a member of the family it names with the server's clock, expires after 10 minutes
+    // (keep in step with Family.PAIR_CODE_EXPIRY_MINUTES), and can only move from unconsumed to
+    // consumed once -- a second redemption attempt sees resource.data.consumedAt already set and is
+    // refused.
     match /pairs/{code} {
       // "get" stays open to any signed-in phone and has to: minting reads a random candidate to
       // see whether it is free, and redeeming reads the code someone typed in -- in neither case
@@ -235,9 +237,14 @@ service cloud.firestore {
       allow list: if signedIn() && resource.data.createdByUid == request.auth.uid;
       allow create: if signedIn() && request.resource.data.createdByUid == request.auth.uid
         && isMember(request.resource.data.familyCode)
+        && request.resource.data.createdAt == request.time
         && request.resource.data.consumedAt == null;
       allow update: if signedIn() && resource.data.consumedAt == null
+        && 'createdAt' in resource.data
+        && resource.data.createdAt is timestamp
+        && resource.data.createdAt >= request.time - duration.value(10, 'm')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['consumedAt', 'consumedByUid'])
+        && request.resource.data.consumedAt == request.time
         && request.resource.data.consumedByUid == request.auth.uid;
       allow delete: if signedIn() && resource.data.createdByUid == request.auth.uid;
     }

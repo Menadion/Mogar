@@ -322,7 +322,7 @@ fun LazyListScope.groupedPeopleItems(
 ) {
     val myUid = FirebaseAuth.getInstance().currentUser?.uid
     val myPersonId = people.firstOrNull { it.isYou }?.member?.personId
-    val groups = groupPeople(people)
+    val groups = groupPeople(people, now).sortedWith(compareBy({ !it.anchor.isYou }, { it.anchor.name.lowercase() }))
     items(groups, key = { it.anchor.uid }) { group ->
         Column {
             var expanded by rememberSaveable { mutableStateOf(false) }
@@ -336,7 +336,7 @@ fun LazyListScope.groupedPeopleItems(
             if (expanded) {
                 for (child in group.children) {
                     PairedChildRow(
-                        child, isMine = child.uid == myUid,
+                        child, now = now, isMine = child.uid == myUid,
                         onRemove = if (onRemove == null || myPersonId == null || child.member.personId != myPersonId) null
                         else { { onRemove(child) } },
                         onUnpair = { scope.launch { runCatching { Family.unpair(context) }.onFailure { Log.w("Mogar", "unpair failed", it) } } },
@@ -412,28 +412,42 @@ fun PersonRow(
     }
 }
 
-// One other phone under the same profile: no avatar or name (nothing to tell it apart by), just
-// its model, smaller and indented. The 'X' only shows when this row is this phone's own -- the
-// rules let a phone write only its own member doc, so unpairing someone else's is not possible. For
-// whoever made the family it is on their other phones too, and removes that phone (onRemove).
+// Every phone under the same profile when expanded: its model, sharing status and battery.
+// The 'X' only shows when this row is this phone's own -- the rules let a phone write only its own
+// member doc, so unpairing someone else's is not possible. For whoever made the family it is on
+// their other phones too, and removes that phone (onRemove).
 // onUnpair runs in the caller's scope, not this row's own -- see groupedPeopleItems.
 @Composable
-private fun PairedChildRow(child: Person, isMine: Boolean, onUnpair: () -> Unit, onRemove: (() -> Unit)? = null) {
+private fun PairedChildRow(child: Person, now: Long, isMine: Boolean, onUnpair: () -> Unit, onRemove: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     var confirmUnpair by remember { mutableStateOf(false) }
-    val label = Diagnostics.phoneModel(child.member.diag) ?: stringResource(R.string.paired_device)
-    val locationOff = !child.member.sharing
+    val baseModel = Diagnostics.phoneModel(child.member.diag) ?: stringResource(R.string.paired_device)
+    val label = if (isMine) stringResource(R.string.paired_this_phone, baseModel) else baseModel
+    val (status, statusColor) = listStatus(child, now)
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 58.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 58.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            if (locationOff) stringResource(R.string.paired_location_off_label, label) else label,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (locationOff) colors.error else colors.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface,
+            )
+            Text(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor,
+            )
+        }
+        child.member.battery?.let { battery ->
+            Text(
+                "$battery%",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (battery < LOW_BATTERY) colors.error else batteryGreen(),
+            )
+        }
         if (isMine) {
             IconButton(onClick = { confirmUnpair = true }, modifier = Modifier.size(28.dp)) {
                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.unpair_device), tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))

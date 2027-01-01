@@ -275,6 +275,25 @@ test("an unused pairing code named in the record, but not used up, is refused", 
   await assertFails(setDoc(member(as("tablet"), "tablet"), whole("", { joinPair: "PAIRAA" })));
 });
 
+test("a pairing code created 9 minutes ago still redeems", async () => {
+  await seedPair("PAIRAA", pair("dad", { createdAt: Timestamp.fromMillis(Date.now() - 9 * 60_000) }));
+  await change(as("mum"), NEXT);
+  await assertSucceeds(redeem(as("tablet"), "tablet", "PAIRAA"));
+});
+
+test("a pairing code created 11 minutes ago is refused for joining and linking", async () => {
+  await seedPair("PAIRAA", pair("dad", { createdAt: Timestamp.fromMillis(Date.now() - 11 * 60_000) }));
+  await change(as("mum"), NEXT);
+  await assertFails(redeem(as("tablet"), "tablet", "PAIRAA"));
+  await assertFails(updateDoc(doc(as("mum"), "pairs/PAIRAA"), { consumedAt: serverTimestamp(), consumedByUid: "mum" }));
+});
+
+test("creating a pairing code with a forged createdAt is refused", async () => {
+  await assertFails(setDoc(doc(as("dad"), "pairs/PAIRAA"), pair("dad", {
+    createdAt: Timestamp.fromMillis(Date.now() + 600_000),
+  })));
+});
+
 // The last one out
 
 test("the last one out takes the family, its code and the lookup along", async () => {
