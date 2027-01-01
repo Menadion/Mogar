@@ -14,6 +14,7 @@ import androidx.compose.ui.res.booleanResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -56,6 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -171,7 +176,7 @@ fun SetupScreen(onDone: () -> Unit) {
                     modifier = Modifier.size(56.dp).background(colors.primaryContainer, MaterialTheme.shapes.small),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = colors.primary, modifier = Modifier.size(30.dp))
+                    MogarSetupMark()
                 }
                 Text(stringResource(R.string.welcome), style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(top = 16.dp))
                 Text(
@@ -375,6 +380,38 @@ fun SetupScreen(onDone: () -> Unit) {
                 },
             )
         }
+    }
+}
+
+// Mogar's pebble-and-ripple mark (exact geometry from res/drawable/ic_launcher_foreground.xml,
+// framed to the central 88 x 88 box) for the Welcome screen's pale-blue tile (M, 2027-01-01, 1A).
+@Composable
+private fun MogarSetupMark(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val dark = LocalMogarDark.current
+    val pebbleColor = if (dark) colors.onPrimaryContainer else colors.primary
+    val rippleColor = if (dark) Color(0xFF8CA4F0) else Color(0xFF6B86DC)
+    Canvas(modifier = modifier.size(48.dp)) {
+        val u = size.minDimension / 88f
+        val pebbleCenter = Offset(size.width / 2f, size.height / 2f - 8.8f * u)
+        val pebbleRadius = 12.37f * u
+        val rippleRadius = 30f * u
+        val stroke = 7.37f * u
+        drawArc(
+            color = rippleColor,
+            startAngle = 20f,
+            sweepAngle = 140f,
+            useCenter = false,
+            topLeft = Offset(pebbleCenter.x - rippleRadius, pebbleCenter.y - rippleRadius),
+            size = Size(rippleRadius * 2f, rippleRadius * 2f),
+            style = Stroke(width = stroke, cap = StrokeCap.Butt),
+        )
+        drawCircle(
+            color = pebbleColor,
+            radius = pebbleRadius,
+            center = pebbleCenter,
+            style = Stroke(width = stroke),
+        )
     }
 }
 

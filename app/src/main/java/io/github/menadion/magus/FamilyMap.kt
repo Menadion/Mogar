@@ -1181,14 +1181,17 @@ private fun showRain(style: Style, tiles: Rain.Tiles) {
         meteosat.maxZoom = SATELLITE_HIDE_ABOVE
     }
 
-    // The coastline, traced straight off the water polygons already in the vector source the base
+    // The coastline, traced straight off the ocean polygons already in the vector source the base
     // map is drawn from -- no second download, no second source. Dark rather than white because the
     // backdrop is always satellite imagery here, where the sea reads mid-grey and a cloud top reads
-    // white: a dark line is the one colour legible against both. It dies with the satellite, above
-    // which it would only be an outline around every pond.
+    // white: a dark line is the one colour legible against both. Filtered to class == "ocean"
+    // (verified in OpenFreeMap's z=9 Manila tile, M, 2027-01-01, 3A) so inland lakes and wide rivers
+    // are not outlined over the clouds. It dies with the satellite.
     val vector = style.sources.firstOrNull { it is VectorSource }?.id
     if (vector != null) {
-        val coast = LineLayer(COAST_LAYER, vector).withSourceLayer(WATER_SOURCE_LAYER)
+        val coast = LineLayer(COAST_LAYER, vector)
+            .withSourceLayer(WATER_SOURCE_LAYER)
+            .withFilter(eq(get("class"), literal("ocean")))
         coast.setProperties(lineColor("#1A1A1A"), lineWidth(1.2f), lineOpacity(0.85f))
         style.addLayerAbove(coast, topSatellite(style))
         coast.maxZoom = SATELLITE_HIDE_ABOVE
