@@ -63,6 +63,7 @@ private val CELL = 72.dp
 private val SIDE = 8.dp
 private val BODY_HEIGHT = 92.dp
 private val TAIL = 9.dp
+private val CORNER = 20.dp
 
 // The arrows sit ON the row rather than beside it, over a fade from the bubble's own colour, so an
 // avatar at either end slides under them instead of being cut off at a hard edge. Same construction
@@ -78,6 +79,18 @@ private val AVATAR_MIDDLE = 16.dp
 private val ABOVE_SPOT = 30.dp
 private val EDGE = 8.dp
 
+// Where the tail joins the bubble's bottom edge (the middle of its base) and where its point lands,
+// both measured from the bubble's left. The base stays on the straight part of the edge, clear of the
+// rounded corners; near the screen's edge only the point goes on towards the spot, by at most one
+// tail's width past the base, so the tail leans instead of hanging off the curve (M's pick, 2027-01-02).
+internal fun tailPlace(spot: Float, width: Float, tail: Float, corner: Float): Pair<Float, Float> {
+    val first = corner + tail
+    val base = spot.coerceIn(first, maxOf(first, width - first))
+    return base to spot.coerceIn(base - tail * 2, base + tail * 2)
+}
+
+// Closed from view while its spot is off the screen: the edge marker stands for the group then, by the
+// same test (dotOnScreen), so the two never show at once. It comes back with the spot.
 @Composable
 fun GroupBubble(
     people: List<Person>,
@@ -91,15 +104,17 @@ fun GroupBubble(
     val width: Dp = CELL * minOf(people.size, SHOWN) + SIDE * 2
     val height = BODY_HEIGHT + TAIL
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val screen = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        if (!dotOnScreen(anchor, screen, density)) return@BoxWithConstraints
         val spotX = with(density) { anchor.x.toDp() }
         val spotY = with(density) { anchor.y.toDp() }
         val left = (spotX - width / 2).coerceIn(EDGE, maxOf(EDGE, maxWidth - width - EDGE))
         val top = spotY - aboveSpot - height
         // The tail follows the spot even when the bubble itself is held inside the screen.
-        val tailAt = (spotX - left).coerceIn(TAIL * 2, width - TAIL * 2)
+        val (tailBase, tailTip) = with(density) { tailPlace((spotX - left).toPx(), width.toPx(), TAIL.toPx(), CORNER.toPx()) }
         val description = stringResource(R.string.group_of, people.size)
         Surface(
-            shape = BubbleShape(with(density) { TAIL.toPx() }, with(density) { tailAt.toPx() }),
+            shape = BubbleShape(with(density) { TAIL.toPx() }, tailBase, tailTip),
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             shadowElevation = 4.dp,
             modifier = Modifier
@@ -208,15 +223,15 @@ private fun Arrow(visible: Boolean, left: Boolean, onClick: () -> Unit, modifier
     }
 }
 
-// A rounded box with a small triangle hanging from its bottom edge, its point at tailAt.
-private class BubbleShape(private val tail: Float, private val tailAt: Float) : Shape {
+// A rounded box with a small triangle hanging from its bottom edge: its base centred on base, its point at tip.
+private class BubbleShape(private val tail: Float, private val base: Float, private val tip: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val corner = CornerRadius(with(density) { 20.dp.toPx() })
+        val corner = CornerRadius(with(density) { CORNER.toPx() })
         val body = Path().apply { addRoundRect(RoundRect(Rect(0f, 0f, size.width, size.height - tail), corner)) }
         val point = Path().apply {
-            moveTo(tailAt - tail, size.height - tail - 1f)
-            lineTo(tailAt, size.height)
-            lineTo(tailAt + tail, size.height - tail - 1f)
+            moveTo(base - tail, size.height - tail - 1f)
+            lineTo(tip, size.height)
+            lineTo(base + tail, size.height - tail - 1f)
             close()
         }
         return Outline.Generic(Path.combine(PathOperation.Union, body, point))

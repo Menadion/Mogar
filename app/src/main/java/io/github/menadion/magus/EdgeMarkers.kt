@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -44,23 +45,26 @@ private val DOT_RADIUS = 26.dp
 
 // One dot on the map and where it sits on screen, in pixels. A person alone is uids = [uid]. A group is one dot:
 // uid is its face's, uids is everyone in it, and its marker carries the count (M's call, 2026-11-02).
-data class MapSpot(val uid: String, val uids: List<String>, val point: Offset)
+// place: the pin the group is folded into, if it is in one; its marker then wears the pin, not a face.
+data class MapSpot(val uid: String, val uids: List<String>, val point: Offset, val place: FamilyPlace? = null)
+
+// A dot whose circle is still on the screen, even half of it, needs no marker. One under the top card
+// or the bottom box is on the screen, so it gets none either. A group's bubble shows by the same test.
+internal fun dotOnScreen(point: Offset, screen: Rect, density: Density): Boolean =
+    screen.inflate(with(density) { DOT_RADIUS.toPx() }).contains(point)
 
 // spots: where each dot sits on screen. area: the visible gap, in pixels, where the markers sit. screen: the
 // whole map, in pixels, which decides which dots get a marker at all. A tap on a person's marker does what
-// tapping their dot does (onPick); on a group's it flies to the group and opens its bubble (onGroup).
+// tapping their dot does (onPick); on a group's it flies to the group, or to its pin, and opens its bubble (onGroup).
 @Composable
 fun EdgeMarkers(
     people: List<Person>, now: Long, spots: List<MapSpot>, area: Rect, screen: Rect,
-    onPick: (String) -> Unit, onGroup: (List<String>) -> Unit,
+    onPick: (String) -> Unit, onGroup: (MapSpot) -> Unit,
 ) {
     if (area.width <= 0f || area.height <= 0f) return
     val density = LocalDensity.current
     val half = with(density) { MARKER.toPx() } / 2
     val gap = with(density) { 52.dp.toPx() } // closest two markers may sit, centre to centre
-    // A dot whose circle is still on the screen, even half of it, needs no marker. One under the top card
-    // or the bottom box is on the screen, so it gets none either.
-    val onScreen = screen.inflate(with(density) { DOT_RADIUS.toPx() })
     // Markers sit on this smaller box, so the whole circle and its tip stay in the gap.
     val track = area.deflate(half)
     val centre = area.center
@@ -70,7 +74,7 @@ fun EdgeMarkers(
     spots.forEach { spot ->
         val person = byUid[spot.uid] ?: return@forEach
         val point = spot.point
-        if (onScreen.contains(point)) return@forEach
+        if (dotOnScreen(point, screen, density)) return@forEach
         val dx = point.x - centre.x
         val dy = point.y - centre.y
         if (dx == 0f && dy == 0f) return@forEach
@@ -94,18 +98,26 @@ fun EdgeMarkers(
         val angle = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
         val count = spot.uids.size
         EdgeMarker(
-            person, now, angle, count,
-            onClick = { if (count > 1) onGroup(spot.uids) else onPick(person.uid) },
+            person, now, angle, count, spot.place,
+            onClick = { if (count > 1) onGroup(spot) else onPick(person.uid) },
             modifier = Modifier.offset { IntOffset((at.x - half).toInt(), (at.y - half).toInt()) },
         )
     }
 }
 
 // The white circle, their avatar upright in the middle, and outside it an arrowhead in their own
-// colour turned towards them, set far enough out to clear the pause or clock badge.
+// colour turned towards them, set far enough out to clear the pause or clock badge. A group inside a
+// pin shows the pin's icon and colour instead, so Home is still Home off the map (M's pick, 2027-01-02).
 @Composable
-private fun EdgeMarker(person: Person, now: Long, angle: Float, count: Int, onClick: () -> Unit, modifier: Modifier) {
-    val label = if (count > 1) stringResource(R.string.go_to_group, count) else stringResource(R.string.go_to_person, person.name)
+private fun EdgeMarker(
+    person: Person, now: Long, angle: Float, count: Int, place: FamilyPlace?, onClick: () -> Unit, modifier: Modifier,
+) {
+    val label = when {
+        place != null -> stringResource(R.string.go_to_place, place.name, count)
+        count > 1 -> stringResource(R.string.go_to_group, count)
+        else -> stringResource(R.string.go_to_person, person.name)
+    }
+    val color = if (place != null) Color(place.swatch.argb) else Color(person.color)
     Box(
         modifier = modifier
             .size(MARKER)
@@ -128,18 +140,24 @@ private fun EdgeMarker(person: Person, now: Long, angle: Float, count: Int, onCl
             drawCircle(Color(0x33000000), r + 1.5.dp.toPx(), c)
             drawCircle(Color.White, r, c)
             drawPath(arrow, Color.White, style = Stroke(width = 4.dp.toPx(), join = StrokeJoin.Round))
-            drawPath(arrow, Color(person.color))
+            drawPath(arrow, color)
         }
         Box(contentAlignment = Alignment.Center) {
-            Avatar(
-                person.state(now),
-                person.letter,
-                AVATAR,
-                photo = person.member.photo,
-                you = person.isYou,
-                color = Color(person.color),
-                badge = count <= 1, // a group's corner holds its count instead
-            )
+            if (place != null) {
+                Box(modifier = Modifier.size(AVATAR).background(color, CircleShape), contentAlignment = Alignment.Center) {
+                    PlaceIconGlyph(place.icon, Color.White, Modifier.size(22.dp))
+                }
+            } else {
+                Avatar(
+                    person.state(now),
+                    person.letter,
+                    AVATAR,
+                    photo = person.member.photo,
+                    you = person.isYou,
+                    color = color,
+                    badge = count <= 1, // a group's corner holds its count instead
+                )
+            }
             if (count > 1) CountBadge(count, Modifier.align(Alignment.BottomEnd).offset(x = 10.dp, y = 6.dp))
         }
     }

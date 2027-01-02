@@ -65,6 +65,7 @@
     <string name="weather_show">Show weather</string>
     <string name="weather_hide">Hide weather</string>
     <string name="go_to_group">Go to the group of %1$d people on the map</string>
+    <string name="go_to_place">Go to %1$s on the map, %2$d people here</string>
     <string name="group_of">Group of %1$d people</string>
     <string name="group_scroll_left">Show earlier people in this group</string>
     <string name="group_scroll_right">Show more people in this group</string>

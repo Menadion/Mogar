@@ -1010,7 +1010,7 @@ internal fun isGranted(context: Context, permission: String) =
 @Composable
 private fun EdgeLayer(
     people: List<Person>, now: Long, spots: State<List<MapSpot>>, area: Rect, screen: Rect,
-    onPick: (String) -> Unit, onGroup: (List<String>) -> Unit,
+    onPick: (String) -> Unit, onGroup: (MapSpot) -> Unit,
 ) = EdgeMarkers(people, now, spots.value, area, screen, onPick, onGroup)
 
 // The floating top card, one row: family name and code on the left, then the Sharing pill, the

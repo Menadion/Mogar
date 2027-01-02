@@ -219,7 +219,7 @@ fun FamilyMap(
     onRested: (LatLng) -> Unit, // where the camera stopped, for the group radius window's fallback
     onCrosshairReaderReady: (() -> LatLng) -> Unit, // exact coordinate under PlaceCrosshairOverlay
     onNotice: (String) -> Unit, // a line for the band across the map, same one the sharing switch uses
-    edgeMarkers: @Composable (openGroup: (List<String>) -> Unit) -> Unit, // drawn over the map and under a group's bubble
+    edgeMarkers: @Composable (openGroup: (MapSpot) -> Unit) -> Unit, // drawn over the map and under a group's bubble
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -301,6 +301,7 @@ fun FamilyMap(
     var fromBubbleUid by remember { mutableStateOf<String?>(null) }
     var bubbleTap by remember { mutableIntStateOf(0) }
     var camTick by remember { mutableIntStateOf(0) } // goes up as the camera moves, so the bubble follows its spot
+    var placeTap by remember { mutableIntStateOf(0) } // goes up when a pin's edge marker is tapped, to fly to it even if it is already picked
     val currentOnGroupTapped by rememberUpdatedState { uids: List<String> -> bubbleUids = uids; bubbleTap++ }
 
     // Reports where each dot sits on screen, in pixels, for the edge markers: one per person, and one
@@ -335,7 +336,11 @@ fun FamilyMap(
             val place = placesById[placeId] ?: return@mapNotNull null
             val others = uids.filter { it != myUid }.mapNotNull { byUid[it] }
             if (others.isEmpty()) return@mapNotNull null
-            MapSpot(groupFace(others, latestNow).uid, others.map { it.uid }, at(LatLng(place.lat, place.lng)))
+            val point = at(LatLng(place.lat, place.lng))
+            // One person in a pin keeps their own face on the marker. Two or more, me included, are the
+            // pin's crowd: same count as the pin's badge, and the marker wears the pin.
+            if (uids.size > 1) MapSpot(groupFace(others, latestNow).uid, uids, point, place)
+            else MapSpot(others.single().uid, uids, point)
         }
         latestOnProjected(singles + crowds + placeSpots)
     }
@@ -723,7 +728,7 @@ fun FamilyMap(
         }
     }
 
-    LaunchedEffect(map, selectedPlaceId, draftPlace != null) {
+    LaunchedEffect(map, selectedPlaceId, draftPlace != null, placeTap) {
         val m = map ?: return@LaunchedEffect
         if (draftPlace != null) return@LaunchedEffect
         val place = places.find { it.id == selectedPlaceId } ?: return@LaunchedEffect
@@ -888,17 +893,13 @@ fun FamilyMap(
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
         if (loadState == MapLoadState.DONE) {
-            edgeMarkers { uids ->
+            edgeMarkers { spot ->
                 currentOnDotTapped(null) // a card that was open makes way
-                val myUidEdge = FirebaseAuth.getInstance().currentUser?.uid
-                val matchedPlace = latestPlaceOccupants.entries.firstOrNull { (_, occ) ->
-                    val others = occ.filter { it != myUidEdge }
-                    others.isNotEmpty() && uids.size == others.size && others.containsAll(uids)
-                }?.key
-                if (matchedPlace != null) {
-                    currentOnPlaceTapped(matchedPlace)
+                if (spot.place != null) {
+                    currentOnPlaceTapped(spot.place.id)
+                    placeTap++
                 } else {
-                    currentOnGroupTapped(uids)
+                    currentOnGroupTapped(spot.uids)
                 }
             }
             val m = map
